@@ -1,0 +1,210 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-PolyForm-Shield-1.0.0
+# SPDX-FileCopyrightText: 2026 Jang Trinh
+"""NVS image editing by `robotctl.py optimize`.
+
+Every image here is synthetic and nothing touches a serial port: the one function that would start esptool is
+replaced by a recorder.
+
+usage: python3 tools/ci/test_nvs_image.py
+"""
+import argparse
+import binascii
+import contextlib
+import io
+import os
+import struct
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import robotctl  # noqa: E402
+
+UNINIT, ACTIVE, FULL = 0xFFFFFFFF, 0xFFFFFFFE, 0xFFFFFFFC
+BLANK_PAGE = b"\xff" * 4096
+ERASED = object()  # a slot whose entry the device has already deleted
+
+
+def crc(data: bytes) -> int:
+    return binascii.crc32(data, 0xFFFFFFFF) & 0xFFFFFFFF
+
+
+def entry(ns: int, typ: int, key: str, data: bytes, span: int = 1) -> bytes:
+    ent = bytearray(32)
+    ent[0:4] = bytes([ns, typ, span, 0xFF])
+    ent[8:24] = key.encode().ljust(16, b"\0")
+    ent[24:32] = data
+    ent[4:8] = struct.pack("<I", crc(bytes(ent[0:4] + ent[8:32])))
+    return bytes(ent)
+
+
+def i32(ns: int, key: str, val: int) -> list:
+    return [entry(ns, 0x14, key, struct.pack("<i", val) + b"\xff" * 4)]
+
+
+def u8(ns: int, key: str, val: int) -> list:
+    return [entry(ns, 0x01, key, bytes([val]) + b"\xff" * 7)]
+
+
+def text(ns: int, key: str, val: str) -> list:
+    raw = val.encode() + b"\0"
+    slots = (len(raw) + 31) // 32
+    padded = raw.ljust(slots * 32, b"\xff")
+    head = entry(ns, 0x21, key, struct.pack("<HHI", len(raw), 0xFFFF, crc(raw)), 1 + slots)
+    return [head] + [padded[i * 32 : i * 32 + 32] for i in range(slots)]
+
+
+def page(state: int, seq: int, slots: list) -> bytes:
+    assert len(slots) <= 126
+    head = bytearray(b"\xff" * 32)
+    head[0:9] = struct.pack("<IIB", state, seq, 0xFE)
+    head[28:32] = struct.pack("<I", crc(bytes(head[4:28])))
+    bitmap = bytearray(b"\xff" * 32)
+    body = b""
+    for i, slot in enumerate(slots):
+        bits = 0b11 if slot is ERASED else 0b01
+        bitmap[i // 4] &= ~(bits << ((i % 4) * 2)) & 0xFF
+        body += i32(3, "stale", 0)[0] if slot is ERASED else slot
+    return bytes(head + bitmap) + body.ljust(126 * 32, b"\xff")
+
+
+NAMESPACES = ["config", "lcd_cfg", "wifi", "display", "mqtt", "audio"]
+NS = {"config": 2, "lcd_cfg": 5, "wifi": 6, "display": 8, "mqtt": 9, "audio": 11}
+
+
+def namespaces(ids: dict) -> list:
+    return [slot for name in NAMESPACES for slot in u8(0, name, ids[name])]
+
+
+def pad(slots: list, upto: int, ns: int, tag: str) -> list:
+    return slots + [i32(ns, f"{tag}{n}", n)[0] for n in range(len(slots), upto)]
+
+
+def later_dump(ids: dict = NS) -> bytes:
+    """The same board after normal use: changed settings moved to newer slots, their old slots erased or reused."""
+    p0 = pad(namespaces(ids), 113, ids["lcd_cfg"], "a")
+    p0 += i32(ids["lcd_cfg"], "backlight", 80)  # slot 113
+    p0 += i32(ids["mqtt"], "port", 8883)  # slot 114
+    p1 = pad(text(ids["mqtt"], "host", "broker.example"), 2, ids["lcd_cfg"], "b")
+    p1 += text(ids["display"], "theme", "light")  # slots 2 and 3
+    p1 = pad(p1, 17, ids["lcd_cfg"], "b") + [ERASED]  # slot 17
+    p1 = pad(p1, 31, ids["lcd_cfg"], "b") + u8(ids["mqtt"], "tls", 7)  # slot 31
+    p2 = i32(ids["lcd_cfg"], "u_wch", 1) + i32(ids["lcd_cfg"], "p_bat", 17) + i32(ids["lcd_cfg"], "p_chg", 38)
+    p2 += u8(ids["wifi"], "pypass_device", 0) + text(ids["wifi"], "ssid", "HomeNet")
+    p2 += text(ids["wifi"], "password", "example-pass") + i32(ids["audio"], "output_volume", 60)
+    p2 += u8(ids["config"], "enable_weather", 0)
+    return page(FULL, 0, p0) + page(FULL, 1, p1) + page(ACTIVE, 2, p2) + BLANK_PAGE
+
+
+def values(image: bytes) -> dict:
+    return {f"{ns}.{k}": m["value"] for ns, items in robotctl.parse_nvs(image).items() for k, m in items.items()}
+
+
+class OptimizeCase(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.base, self.out = self.dir / "base.bin", self.dir / "out.bin"
+        self.calls: list = []
+        for patch in (
+            mock.patch.object(robotctl.subprocess, "run", side_effect=self._record),
+            mock.patch.object(robotctl.time, "sleep"),
+            mock.patch.dict(os.environ, {"MOCHI_RUNTIME_DIR": tmp.name}),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def _record(self, cmd, **_kw):
+        self.calls.append(cmd)
+        return argparse.Namespace(returncode=0)
+
+    def optimize(self, image: bytes, *extra: str, tty: bool = False, answer: str = "") -> tuple:
+        """Run `robotctl.py optimize` in this process; returns (exit code, everything printed)."""
+        self.base.write_bytes(image)
+        argv = ["robotctl.py", "optimize", "--base-nvs", str(self.base), "--out", str(self.out), *extra]
+        printed = io.StringIO()
+        stdin = mock.Mock(wraps=io.StringIO(answer + "\n"))
+        stdin.isatty.return_value = tty
+        code = 0
+        with mock.patch.object(sys, "argv", argv), mock.patch.object(sys, "stdin", stdin):
+            with contextlib.redirect_stdout(printed), contextlib.redirect_stderr(printed):
+                try:
+                    robotctl.main()
+                except SystemExit as exc:
+                    code = exc.code or 0
+        return code, printed.getvalue()
+
+
+class EditTest(OptimizeCase):
+    def assert_only_asked_changes(self, image: bytes) -> None:
+        code, printed = self.optimize(image)
+        self.assertEqual(code, 0, printed)
+        before, after = values(image), values(self.out.read_bytes())
+        wanted = {
+            "lcd_cfg.p_bat": -1, "lcd_cfg.p_chg": -1, "lcd_cfg.u_wch": 0, "wifi.pypass_device": 1,
+            "lcd_cfg.snd_wake": 1, "lcd_cfg.mic_gain": 10, "lcd_cfg.vad_mode": 0, "audio.output_volume": 85,
+            "display.theme": "dark", "config.enable_weather": 1, "config.led_visualizer": 1, "config.thumb_song": 1,
+        }  # fmt: skip
+        self.assertEqual({**before, **wanted}, after)
+
+    def test_settings_that_moved_to_another_slot_are_followed(self) -> None:
+        self.assert_only_asked_changes(later_dump())
+
+    def test_namespace_numbers_come_from_the_dump(self) -> None:
+        self.assert_only_asked_changes(later_dump(dict(zip(NAMESPACES, (3, 1, 2, 6, 5, 4)))))
+
+    def test_new_settings_go_to_the_page_the_device_is_writing(self) -> None:
+        self.optimize(later_dump())
+        for key in ("snd_wake", "mic_gain", "vad_mode"):
+            self.assertEqual(robotctl.parse_nvs(self.out.read_bytes())["lcd_cfg"][key]["page"], 2, key)
+
+    def test_no_key_is_stored_twice(self) -> None:
+        self.optimize(later_dump())
+        out = self.out.read_bytes()
+        self.assertEqual(out.count(b"enable_weather\0"), 1)
+
+    def test_wifi_strings(self) -> None:
+        code, printed = self.optimize(later_dump(), "--ssid", "NewNet", "--password", "another-pass")
+        self.assertEqual(code, 0, printed)
+        after = values(self.out.read_bytes())
+        self.assertEqual((after["wifi.ssid"], after["wifi.password"]), ("NewNet", "another-pass"))
+
+    def test_string_that_does_not_fit_is_refused(self) -> None:
+        self.assert_refused(self.optimize(later_dump(), "--password", "x" * 40), "password")
+
+    def assert_refused(self, result: tuple, needle: str) -> None:
+        code, printed = result
+        self.assertEqual(code, 2, printed)
+        self.assertIn(needle, printed)
+        self.assertNotIn("Traceback", printed)
+        self.assertFalse(self.out.exists(), "an image was written")
+
+    def test_damaged_or_foreign_dumps_are_refused(self) -> None:
+        good = later_dump()
+        flipped = bytearray(good)
+        flipped[64 + 32 * 20 + 25] ^= 0xFF
+        no_setting = page(ACTIVE, 0, namespaces(NS) + text(8, "theme", "light")) + BLANK_PAGE * 3
+        for name, image, needle in (
+            ("empty", b"", "size"),
+            ("cut short", good[:5000], "size"),
+            ("one page", good[:4096], "size"),
+            ("blank flash", BLANK_PAGE * 4, "blank"),
+            ("not an NVS dump", bytes(range(256)) * 64, "page 0"),
+            ("damaged entry", bytes(flipped), "checksum"),
+            ("setting missing", no_setting, "p_bat"),
+        ):
+            with self.subTest(name):
+                self.assert_refused(self.optimize(image), needle)
+
+    def test_the_dump_itself_is_never_overwritten(self) -> None:
+        image = later_dump()
+        code, printed = self.optimize(image, "--out", str(self.base))
+        self.assertEqual((code, self.base.read_bytes() == image), (2, True), printed)
+
+
+if __name__ == "__main__":
+    unittest.main()

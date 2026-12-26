@@ -3,11 +3,12 @@
 # SPDX-FileCopyrightText: 2026 Jang Trinh
 """Smoke tests for the scripts under tools/.
 
-The repository has no unit-test suite, so this runs every script the way a new
-contributor would first meet it and checks that it starts cleanly:
+Runs every script the way a new contributor would first meet it and checks that it
+starts cleanly:
 
   * each script found under tools/ (globbed, tools/ci/ excluded) answers --help without a traceback
   * engine.py status runs against a fresh state database
+  * the unit tests in tools/ci/test_*.py pass
 
 Everything runs inside a throw-away copy of the repository so scripts that write
 reports (plans/reports/*.json, *.png) never dirty the checkout. The gitignored
@@ -61,7 +62,11 @@ def build_cases() -> list:
     for rel in discover():
         args, ok, needle = OVERRIDES.get(rel, DEFAULT)
         cases.append((f"{rel.removeprefix('tools/')} {' '.join(args)}", [rel, *args], ok, needle))
-    return cases + EXTRA
+    unit = [
+        (f"unit tests {p.stem}", [p.relative_to(ROOT).as_posix()], {0}, "OK")
+        for p in sorted(Path(__file__).resolve().parent.glob("test_*.py"))
+    ]
+    return cases + EXTRA + unit
 
 
 def main() -> int:
