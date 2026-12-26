@@ -227,7 +227,7 @@
               <span class="mono" id="v3d-time">0.00 / 7.00 s</span>
             </div>
             <input type="range" id="v3d-scrub" min="0" max="7" value="0" step="0.02" aria-label="60fps emotion spring timeline in seconds">
-            <p class="v3d-hint">Live 10-DOF second-order spring solver (<code>ωn=18 rad/s, ζ=0.65</code>) cycling <code>neutral → happy → loving → shocked → thinking → sleepy → angry</code>.</p>
+            <p class="v3d-hint">Live 8-DOF second-order spring solver (<code>ωn=18 rad/s, ζ=0.65</code>) cycling <code>neutral → happy → loving → shocked → thinking → sleepy → angry</code>.</p>
           </fieldset>
           <div class="v3d-row v3d-foot">
             <button class="text-link" type="button" id="v3d-reset">Reset camera</button>
@@ -539,7 +539,7 @@ python3 tools/mochi-soul-engine/engine.py benchmark</code></pre>
 <script>
 /* Interactive 3D RB5320XZ78AI Hardware & Mochi-Soul Assembly Viewer.
    Builds a deterministic 6-layer, 54-mesh assembly with a live 240x320 ST7789 CanvasTexture
-   driven by the 10-DOF second-order spring equation (ωn=18, ζ=0.65). */
+   driven by the 8-DOF second-order spring equation (ωn=18, ζ=0.65). */
 (function () {
   var stage = document.getElementById("v3d-stage"),
       canvas = document.getElementById("v3d-canvas"),

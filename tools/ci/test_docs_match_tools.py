@@ -164,6 +164,10 @@ class DocsMatchTools(unittest.TestCase):
         ):
             self.assert_figures((*DOCS, "docs/ART-DIRECTION.md"), pattern, *allowed)
 
+    def test_solver_size_on_the_landing_page(self):
+        own = re.search(r"var vel = \{([^}]*)\}", read("docs/index.html"))[1].count(":")
+        self.assert_figures(["docs/index.html"], r"(?:Live|driven by the) (\d+)-DOF", str(own), at_least=2)
+
     def test_names_come_from_the_code(self):
         commands = re.findall(r'add_parser\(\s*"([a-z-]+)"', (ROOT / "tools/robotctl.py").read_text(encoding="utf-8"))
         self.assert_figures(LIVING, r"python3 tools/robotctl\.py ([a-z][a-z-]+)", *commands, at_least=4)
