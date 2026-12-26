@@ -165,7 +165,8 @@ class StudioRequests(unittest.TestCase):
             ("/api/mcp", {"tool": "mochi_get_recent_memories", "arguments": {"limit": "all"}}, "limit"),
         ]
         for path, text in (("/api/reflex", '{"distance_cm": NaN}'), ("/api/reflex", '{"audio_rms": 1e999}'),
-                           ("/api/reflex", '{"audio_rms": 1' + "0" * 400 + "}"), ("/api/reflex", "[1]"), ("/api/interact", "{"),
+                           ("/api/reflex", '{"audio_rms": 1' + "0" * 400 + "}"), ("/api/reflex", "[1]"),
+                           ("/api/interact", '{"detail": "\\ud800"}'), ("/api/self/ask", '{"question": "\\ud800"}'), ("/api/interact", "{"),
                            ("/api/mcp", '{"tool": "self.Otto.walk", "arguments": {"steps": 1e999}}')):
             cases.append((path, text, "Invalid JSON"))
         for path, body, needle in cases:
@@ -199,7 +200,10 @@ class StudioRequests(unittest.TestCase):
             ("/api/dream", {"dry_run": True}, "ok", True),
             ("/api/serial/yield", {"seconds": 1.5}, "yield_remaining_s", 1.5),
             ("/api/mcp", {"tool": "self.audio_speaker.set_volume", "arguments": {"volume": 40}}, "ok", True),
+            ("/api/mcp", {"tool": "self.audio_speaker.set_volume", "arguments": {"volume": None}}, "ok", True),
+            ("/api/mcp", {"tool": "self.led.set_color", "arguments": {"r": None, "g": 2, "b": 3}}, "ok", True),
             ("/api/mcp", {"tool": "mochi_get_recent_memories", "arguments": {"limit": 2.0}}, "ok", True),
+            ("/api/interact", '{"detail": "\\ud83d\\ude00"}', "ok", True),
             ("/api/self/ask", {"question": "who are you"}, "ok", True),
         ):
             with self.subTest(path=path, body=str(body)[:80]):

@@ -49,7 +49,7 @@ def json_field(body: dict[str, Any], name: str, kind: str, default: Any = None) 
 
 
 def parse_client_json(raw: bytes) -> Any:
-    """Parse JSON, refusing NaN, Infinity and numbers too large for a float."""
+    """Parse JSON, refusing NaN, Infinity, numbers too large for a float and text UTF-8 cannot hold."""
 
     def finite(text: str) -> float:
         value = float(text)
@@ -61,7 +61,9 @@ def parse_client_json(raw: bytes) -> Any:
         finite(text)
         return int(text)
 
-    return json.loads(raw.decode("utf-8"), parse_float=finite, parse_int=whole, parse_constant=finite)
+    value = json.loads(raw.decode("utf-8"), parse_float=finite, parse_int=whole, parse_constant=finite)
+    json.dumps(value, ensure_ascii=False).encode("utf-8")
+    return value
 
 STAGE_THRESHOLDS_XP = {
     1: (0, 80, "Stage 2: Curious Mochi (cần >= 80 XP)"),

@@ -548,7 +548,7 @@ class MochiCompanionApp:
 
     def handle_mcp_dispatch(self, tool_name: str, arguments: dict | None = None) -> dict:
         t0 = time.perf_counter()
-        args = arguments or {}
+        args = {name: value for name, value in (arguments or {}).items() if value is not None}
         for name in ("r", "g", "b", "brightness", "volume"):
             self_awareness.json_field(args, name, "a number")
         with self.lock:
