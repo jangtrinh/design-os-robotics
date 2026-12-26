@@ -62,8 +62,8 @@ def parse_error(script: Path, argv: list[str]) -> str:
             runpy.run_path(str(script), run_name="__main__")
     except Parsed:
         return ""
-    except SystemExit:
-        return err.getvalue().strip().splitlines()[-1]
+    except SystemExit as stop:
+        return (err.getvalue().strip().splitlines() or [f"exit {stop.code}"])[-1] if stop.code else ""
     finally:
         sys.path[:] = path
     return "finished without parsing its arguments"
@@ -76,8 +76,8 @@ class DocsMatchTools(unittest.TestCase):
             for line in sorted(command_lines(read(doc))):
                 name, *argv = shlex.split(line)
                 with self.subTest(doc=doc, command=line):
-                    script = SCRIPTS.get(Path(name).name)
-                    self.assertIsNotNone(script, "no such script")
+                    script = ROOT / name if "/" in name else SCRIPTS.get(name)
+                    self.assertTrue(script and script.is_file(), "no such script")
                     if "import argparse" in script.read_text(encoding="utf-8"):
                         self.assertEqual(parse_error(script, argv), "")
                         checked += 1

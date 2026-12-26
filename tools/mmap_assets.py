@@ -61,12 +61,21 @@ def read_index(files: dict[str, tuple[bytes, int, int]]) -> dict:
     try:
         index = json.loads(files["index.json"][0].rstrip(b"\x00").decode("utf-8"))
         faces = [item["file"] for item in index["emoji_collection"]]
+        if not all(isinstance(face, str) for face in faces):
+            raise TypeError
     except (ValueError, KeyError, TypeError) as exc:
         raise AssetPackError(f"index.json is not readable ({type(exc).__name__})") from exc
     missing = sorted({face for face in faces if face not in files})
     if missing:
         raise AssetPackError(f"index.json lists faces that are not in the pack: {', '.join(missing)}")
     return index
+
+
+def check_skin(index: dict) -> None:
+    """Raise AssetPackError unless index.json has the light and dark colours that the packers rewrite."""
+    skin = index.get("skin")
+    if not isinstance(skin, dict) or not all(isinstance(skin.get(k), dict) for k in ("light", "dark")):
+        raise AssetPackError("index.json has no light and dark skin")
 
 
 def check_models(data: bytes) -> None:
@@ -76,7 +85,9 @@ def check_models(data: bytes) -> None:
         if not 1 <= models <= 64:
             raise AssetPackError("this is not an ESP-SR model file")
         for _ in range(models):
-            _, count = struct.unpack_from("<32sI", data, pos)
+            name, count = struct.unpack_from("<32sI", data, pos)
+            if not name.strip(b"\x00") or count == 0:
+                raise AssetPackError("this is not an ESP-SR model file")
             pos += 36
             for _ in range(count):
                 _, offset, size = struct.unpack_from("<32sII", data, pos)
@@ -85,6 +96,15 @@ def check_models(data: bytes) -> None:
                     raise AssetPackError("the ESP-SR model file is cut short")
     except struct.error as exc:
         raise AssetPackError("this is not a whole ESP-SR model file") from exc
+
+
+def check_pack(data: bytes) -> tuple[dict[str, tuple[bytes, int, int]], dict]:
+    """Check a finished pack and everything in it; return its files and its index."""
+    files = read_pack(data)
+    index = read_index(files)
+    if "srmodels.bin" in files:
+        check_models(files["srmodels.bin"][0])
+    return files, index
 
 
 def main() -> int:
@@ -98,10 +118,7 @@ def main() -> int:
         print(f"error: cannot read {args.pack}: {exc.strerror}", file=sys.stderr)
         return 2
     try:
-        files = read_pack(data)
-        index = read_index(files)
-        if "srmodels.bin" in files:
-            check_models(files["srmodels.bin"][0])
+        files, index = check_pack(data)
         if len(data) > args.partition_bytes:
             raise AssetPackError(f"{len(data):,d} bytes do not fit the partition of {args.partition_bytes:,d}")
     except AssetPackError as exc:

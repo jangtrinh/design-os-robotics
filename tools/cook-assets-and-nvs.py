@@ -13,13 +13,18 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
 import robotctl  # noqa: E402
-from mmap_assets import PARTITION_BYTES, RESERVE_BYTES, AssetPackError, read_index, read_pack  # noqa: E402
+from mmap_assets import PARTITION_BYTES, RESERVE_BYTES, AssetPackError, check_pack, check_skin  # noqa: E402
 
 
-def load_pack(path: Path) -> dict:
+def load_pack(path: Path, needs: tuple = ()) -> dict:
+    """Read a pack, or exit. `needs` names the files the build takes from it besides index.json."""
     try:
-        files = read_pack(path.read_bytes())
-        read_index(files)
+        files, index = check_pack(path.read_bytes())
+        if needs:
+            check_skin(index)
+        for name in needs:
+            if name not in files:
+                raise AssetPackError(f"{name} is missing")
         return files
     except (OSError, AssetPackError) as exc:
         sys.exit(f"error: {path}: {getattr(exc, 'strerror', None) or exc}. Nothing was written.")
@@ -30,12 +35,9 @@ def build_fullvien_240x320(
     fullvien_240_path: Path,
     out_path: Path,
 ) -> None:
-    files320 = load_pack(base_320_path)
+    files320 = load_pack(base_320_path, ("background_dark.raw", "font_puhui_deepseek_20_4.bin", "srmodels.bin"))
     files240 = load_pack(fullvien_240_path)
     ordered_names = list(files240)
-    for name in ("background_dark.raw", "font_puhui_deepseek_20_4.bin", "srmodels.bin"):
-        if name not in files320:
-            sys.exit(f"error: {base_320_path}: {name} is missing. Nothing was written.")
 
     raw_hdr = files320["background_dark.raw"][0][:28]
     black_raw_320 = raw_hdr + (b"\x00" * (240 * 320 * 2))

@@ -57,6 +57,13 @@ def base_files() -> dict:
 GOOD = pack(base_files(), tail=b"\xff" * 500)  # a partition dump is longer than the pack inside it
 
 
+def with_index(**changes) -> bytes:
+    files = base_files()
+    index = {**json.loads(files["index.json"]), **changes}
+    files["index.json"] = json.dumps({k: v for k, v in index.items() if v is not None}).encode()
+    return pack(files)
+
+
 def damaged() -> dict:
     font = GOOD.index(b"F" * 400) + 200
     without_index = {k: v for k, v in base_files().items() if k != "index.json"}
@@ -66,6 +73,11 @@ def damaged() -> dict:
         "a byte changed in the font": GOOD[:font] + b"\x00" + GOOD[font + 1 :],
         "not a pack": bytes(range(256)) * 40,
         "no index.json": pack(without_index),
+        "face name is a number": with_index(emoji_collection=[{"name": "happy", "file": 123}]),
+        "face name is a list": with_index(emoji_collection=[{"name": "happy", "file": []}]),
+        "face list is text": with_index(emoji_collection="happy"),
+        "wake-word model is cut short": pack({**base_files(), "srmodels.bin": model()[:-10]}),
+        "wake-word model is a text file": pack({**base_files(), "srmodels.bin": b"hello\n"}),
     }
 
 
@@ -104,12 +116,18 @@ class PackerTest(PackCase):
             with self.subTest(name):
                 self.assert_refused(self.cook("--base-bin", self.file("base.bin", data)), "base.bin")
 
+    def test_dump_without_colours_is_refused(self) -> None:
+        self.assert_refused(self.cook("--base-bin", self.file("base.bin", with_index(skin=None))), "skin")
+        self.assertFalse((self.dir / "gifs").exists(), "faces were rendered first")
+
     def test_wrong_inputs_are_refused(self) -> None:
         base = ["--base-bin", self.file("base.bin", GOOD)]
         for name, args in (
             ("missing model", ["--srmodels-bin", "/nonexistent/model.bin"]),
             ("text file as model", ["--srmodels-bin", self.file("notes.txt", b"hello\n")]),
             ("model cut short", ["--srmodels-bin", self.file("model.bin", model()[:-10])]),
+            ("model without files", ["--srmodels-bin", self.file("none.bin", struct.pack("<I32sI", 1, b"wn9_demo", 0))]),
+            ("zeros as model", ["--srmodels-bin", self.file("zeros.bin", struct.pack("<I", 1) + bytes(80))]),
             ("missing genome", ["--genome-json", "/nonexistent/genome.json"]),
             ("partition past the end of flash", ["--partition-bytes", str(0x560000 + 1)]),
             ("negative reserve", ["--reserve-bytes", "-5"]),
@@ -164,7 +182,8 @@ class FullScreenCookerTest(PackCase):
         self.assertTrue(self.out.exists())
         self.out.unlink()
         big = pack({**files, "emoji_happy.gif": b"G" * 0x560000})
-        for name, packs in {"damaged base": (good[:900], good), "damaged faces": (good, good[:900]), "too big": (good, big)}.items():
+        for name, packs in {"damaged base": (good[:900], good), "damaged faces": (good, good[:900]), "too big": (good, big),
+                            "no colours": (pack({**files, "index.json": b'{"emoji_collection": []}'}), good)}.items():
             with self.subTest(name):
                 with self.assertRaises(SystemExit) as stop:
                     self.build(*packs)

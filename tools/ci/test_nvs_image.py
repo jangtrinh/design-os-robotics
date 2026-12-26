@@ -23,7 +23,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import robotctl  # noqa: E402
 
-UNINIT, ACTIVE, FULL = 0xFFFFFFFF, 0xFFFFFFFE, 0xFFFFFFFC
+ACTIVE, FULL, FREEING = 0xFFFFFFFE, 0xFFFFFFFC, 0xFFFFFFF8
 BLANK_PAGE = b"\xff" * 4096
 ERASED = object()  # a slot whose entry the device has already deleted
 
@@ -167,6 +167,21 @@ class EditTest(OptimizeCase):
         out = self.out.read_bytes()
         self.assertEqual(out.count(b"enable_weather\0"), 1)
 
+    def test_every_live_copy_of_a_setting_is_updated(self) -> None:
+        tail = i32(NS["lcd_cfg"], "p_bat", 17) + i32(NS["lcd_cfg"], "p_chg", 38) + text(NS["display"], "theme", "light")
+        p2 = later_dump()[2 * 4096 : 3 * 4096]
+        image = page(FULL, 0, namespaces(NS) + tail) + page(FULL, 1, tail) + p2[:4] + p2[4:] + BLANK_PAGE
+        code, printed = self.optimize(image)
+        self.assertEqual(code, 0, printed)
+        live = [e for _, _, e in robotctl.iter_nvs_entries(self.out.read_bytes()) if e[8:24].rstrip(b"\0") == b"p_bat"]
+        self.assertEqual([struct.unpack_from("<i", e, 24)[0] for e in live], [-1, -1, -1])
+        self.assertEqual(self.out.read_bytes().count(b"light\0"), 0)
+
+    def test_numbers_out_of_range_are_refused(self) -> None:
+        for args in (("--volume", "3000000000"), ("--pypass-device", "256"), ("--pypass-device", "-1")):
+            with self.subTest(args):
+                self.assert_refused(self.optimize(later_dump(), *args), "range")
+
     def test_wifi_strings(self) -> None:
         code, printed = self.optimize(later_dump(), "--ssid", "NewNet", "--password", "another-pass")
         self.assertEqual(code, 0, printed)
@@ -187,6 +202,11 @@ class EditTest(OptimizeCase):
         good = later_dump()
         flipped = bytearray(good)
         flipped[64 + 32 * 20 + 25] ^= 0xFF
+        payload = bytearray(good)
+        payload[4096 + 64 + 32] ^= 0xFF  # inside the text of mqtt.host
+        half_erased = bytearray(good)
+        half_erased[4096 + 32] &= 0b11110011  # the slot that holds that text is marked as deleted
+        being_freed = page(FREEING, 0, namespaces(NS)) + good[4096:]
         no_setting = page(ACTIVE, 0, namespaces(NS) + text(8, "theme", "light")) + BLANK_PAGE * 3
         for name, image, needle in (
             ("empty", b"", "size"),
@@ -195,6 +215,9 @@ class EditTest(OptimizeCase):
             ("blank flash", BLANK_PAGE * 4, "blank"),
             ("not an NVS dump", bytes(range(256)) * 64, "page 0"),
             ("damaged entry", bytes(flipped), "checksum"),
+            ("damaged text", bytes(payload), "checksum"),
+            ("text partly deleted", bytes(half_erased), "damaged"),
+            ("read while the device was moving a page", being_freed, "again"),
             ("setting missing", no_setting, "p_bat"),
         ):
             with self.subTest(name):
@@ -234,6 +257,7 @@ class WriteGateTest(OptimizeCase):
                 cmd = self.calls[0]
                 self.assertEqual(cmd[cmd.index("--port") + 1], str(self.port))
                 self.assertEqual(cmd[-3:], ["write-flash", "0x9000", str(self.out)])
+                self.assertEqual(cmd[cmd.index("--chip") + 1], "esp32s3")
 
     def test_port_must_match_exactly_one_device(self) -> None:
         pattern = str(self.dir / "cu.fake*")

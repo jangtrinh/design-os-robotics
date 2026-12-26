@@ -41,6 +41,8 @@ from mmap_assets import (  # noqa: E402
     PARTITION_BYTES,
     RESERVE_BYTES,
     AssetPackError,
+    check_pack,
+    check_skin,
     check_models,
     read_index,
     read_pack,
@@ -480,7 +482,7 @@ def compute_mmap_assets_21_bytes(
     body = bytes(table_buf + data_buf)
     checksum = sum(body) & 0xFFFF
     header = struct.pack("<III", len(out_entries), checksum, len(body))
-    read_index(read_pack(header + body))
+    check_pack(header + body)
     return header + body, checksum
 
 
@@ -520,15 +522,17 @@ def _load_genome_arg(raw: str | None) -> dict[str, Any]:
 
 def check_inputs(base_bin: Path, srmodels_bin: Path | None) -> None:
     """Refuse a damaged base dump or model file: repacking would give the damage a fresh, valid checksum."""
+    srmodels_bin = srmodels_bin or find_srmodels(base_bin)
     try:
         files = read_pack(base_bin.read_bytes())
-        read_index(files)
+        check_skin(read_index(files))
         for name in ("srmodels.bin", "background_dark.raw"):
             if name not in files:
                 raise AssetPackError(f"{name} is missing")
+        if srmodels_bin is None:
+            check_models(files["srmodels.bin"][0])
     except AssetPackError as exc:
         raise AssetPackError(f"{base_bin}: {exc}. Read the partition from your board again") from exc
-    srmodels_bin = srmodels_bin or find_srmodels(base_bin)
     if srmodels_bin is not None:
         try:
             check_models(srmodels_bin.read_bytes())

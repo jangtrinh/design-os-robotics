@@ -30,7 +30,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
-from mmap_assets import AssetPackError, read_index, read_pack  # noqa: E402
+from mmap_assets import AssetPackError, check_pack  # noqa: E402
 
 PROFILE_DIR = ROOT / os.environ.get("ROBOT_PROFILE_DIR", "profiles/example-esp32s3-n16r8")
 DEFAULT_NVS = PROFILE_DIR / "nvs-hud-enabled.bin"
@@ -46,9 +46,10 @@ NVS_OFFSET = 0x9000
 NVS_PARTITION_BYTES = 0x4000  # otadata starts at 0xD000 (see CONTEXT.md)
 NVS_PAGE = 4096
 PAGE_UNINIT, PAGE_ACTIVE = 0xFFFFFFFF, 0xFFFFFFFE
-PAGE_STATES = (PAGE_UNINIT, PAGE_ACTIVE, 0xFFFFFFFC, 0xFFFFFFF8)  # the last two: full, being freed
+PAGE_FULL, PAGE_FREEING = 0xFFFFFFFC, 0xFFFFFFF8
 SLOT_WRITTEN, SLOT_EMPTY = 0x2, 0x3
 U8, I32, TEXT = 0x01, 0x14, 0x21
+WITH_PAYLOAD = (TEXT, 0x41, 0x42)  # text and blobs: the slots after the entry hold the data
 
 
 class NvsError(ValueError):
@@ -130,22 +131,31 @@ def check_nvs_image(nvs: bytes) -> None:
         state = _page_state(nvs, p)
         head = nvs[p * NVS_PAGE : p * NVS_PAGE + 32]
         head_crc = binascii.crc32(head[4:28], 0xFFFFFFFF) & 0xFFFFFFFF
-        if state not in PAGE_STATES or (state != PAGE_UNINIT and head_crc != struct.unpack_from("<I", head, 28)[0]):
+        if state == PAGE_FREEING:
+            raise NvsError(f"the device was moving page {p} when this was read; restart the board and read the partition again")
+        if state not in (PAGE_UNINIT, PAGE_ACTIVE, PAGE_FULL) or (state != PAGE_UNINIT and head_crc != struct.unpack_from("<I", head, 28)[0]):
             raise NvsError(f"page {p} has no valid NVS page header; the dump is damaged or is not an NVS partition")
     if all(_page_state(nvs, p) == PAGE_UNINIT for p in range(len(nvs) // NVS_PAGE)):
         raise NvsError("the partition is blank (no page was ever written)")
     for p, i, ent in iter_nvs_entries(nvs):
         if ent[2] == 0 or i + ent[2] > 126 or nvs_crc32(ent) != struct.unpack_from("<I", ent, 4)[0]:
             raise NvsError(f"entry checksum is wrong at page {p}, slot {i}; the dump is damaged")
+        if any(_slot_state(nvs, p, s) != SLOT_WRITTEN for s in range(i + 1, i + ent[2])):
+            raise NvsError(f"the value at page {p}, slot {i} is partly deleted; the dump is damaged")
+        if ent[1] in WITH_PAYLOAD:
+            size, _, stored = struct.unpack_from("<HHI", ent, 24)
+            payload = nvs[_slot_offset(p, i + 1) : _slot_offset(p, i + 1) + size]
+            if size > (ent[2] - 1) * 32 or binascii.crc32(payload, 0xFFFFFFFF) & 0xFFFFFFFF != stored:
+                raise NvsError(f"value checksum is wrong at page {p}, slot {i}; the dump is damaged")
 
 
-def _find_entry(nvs: bytes, namespace: str, key: str) -> tuple[int, tuple[int, int, bytes] | None]:
-    """Return (namespace number, newest live entry or None)."""
+def _find_entries(nvs: bytes, namespace: str, key: str) -> tuple[int, list[tuple[int, int, bytes]]]:
+    """Return (namespace number, every live copy of the key). A power cut can leave more than one copy."""
     ids = [n for n, name in nvs_namespaces(nvs).items() if name == namespace]
     if not ids:
         raise NvsError(f"namespace {namespace!r} is not in this dump, so it does not come from the supported firmware")
     hits = [(p, i, ent) for p, i, ent in iter_nvs_entries(nvs) if ent[0] == ids[0] and _entry_key(ent) == key]
-    return ids[0], hits[-1] if hits else None
+    return ids[0], hits
 
 
 def _put_entry(nvs: bytearray, page: int, slot: int, ent: bytearray) -> None:
@@ -153,18 +163,21 @@ def _put_entry(nvs: bytearray, page: int, slot: int, ent: bytearray) -> None:
     nvs[_slot_offset(page, slot) : _slot_offset(page, slot) + 32] = ent
 
 
-def set_nvs_int(nvs: bytearray, namespace: str, key: str, val: int, typ: int = I32, create: bool = False) -> tuple[int, int]:
+def set_nvs_int(nvs: bytearray, namespace: str, key: str, val: int, typ: int = I32, create: bool = False) -> None:
     """Set an integer setting wherever the dump holds it. With `create`, add it to the active page when it is absent."""
-    ns_id, hit = _find_entry(nvs, namespace, key)
-    data = struct.pack("<i", val) if typ == I32 else bytes([val & 0xFF]) + b"\xff" * 7
-    if hit:
-        page, slot, old = hit
+    ns_id, hits = _find_entries(nvs, namespace, key)
+    low, high = (-(1 << 31), (1 << 31) - 1) if typ == I32 else (0, 0xFF)
+    if not low <= val <= high:
+        raise NvsError(f"{val} is out of range for {namespace}.{key} ({low} to {high})")
+    data = struct.pack("<i", val) if typ == I32 else bytes([val]) + b"\xff" * 7
+    for page, slot, old in hits:
         if old[1] != typ:
             raise NvsError(f"{namespace}.{key} has type 0x{old[1]:02x} in this dump, expected 0x{typ:02x}")
         ent = bytearray(old)
         ent[24 : 24 + len(data)] = data
         _put_entry(nvs, page, slot, ent)
-        return page, slot
+    if hits:
+        return
     if not create:
         raise NvsError(f"setting {namespace}.{key} is not in this dump, so it does not come from the supported firmware")
     for page in range(len(nvs) // NVS_PAGE):
@@ -175,24 +188,24 @@ def set_nvs_int(nvs: bytearray, namespace: str, key: str, val: int, typ: int = I
                 nvs[page * NVS_PAGE + 32 + slot // 4] &= ~(1 << ((slot % 4) * 2)) & 0xFF
                 ent = bytearray([ns_id, typ, 1, 0xFF]) + bytes(4) + key.encode("utf-8")[:15].ljust(16, b"\x00")
                 _put_entry(nvs, page, slot, ent + data.ljust(8, b"\xff"))
-                return page, slot
+                return
     raise NvsError(f"no free slot in the active page for {namespace}.{key}")
 
 
 def set_nvs_text(nvs: bytearray, namespace: str, key: str, new_str: str) -> None:
     """Replace a string in place. The new text must need as many 32-byte slots as the old one."""
-    _, hit = _find_entry(nvs, namespace, key)
-    if not hit or hit[2][1] != TEXT:
+    _, hits = _find_entries(nvs, namespace, key)
+    if not hits or any(old[1] != TEXT for _, _, old in hits):
         raise NvsError(f"text setting {namespace}.{key} is not in this dump, so there is nothing to replace")
-    page, slot, old = hit
     raw = new_str.encode("utf-8") + b"\x00"
-    room = (old[2] - 1) * 32
-    if not room - 32 < len(raw) <= room:
-        raise NvsError(f"new {namespace}.{key} must be {room - 32} to {room - 1} bytes long to replace the stored text in place")
-    ent = bytearray(old)
-    ent[24:32] = struct.pack("<HHI", len(raw), 0xFFFF, binascii.crc32(raw, 0xFFFFFFFF) & 0xFFFFFFFF)
-    _put_entry(nvs, page, slot, ent)
-    nvs[_slot_offset(page, slot + 1) : _slot_offset(page, slot + old[2])] = raw.ljust(room, b"\xff")
+    for page, slot, old in hits:
+        room = (old[2] - 1) * 32
+        if not room - 32 < len(raw) <= room:
+            raise NvsError(f"new {namespace}.{key} must be {room - 32} to {room - 1} bytes long to replace the stored text in place")
+        ent = bytearray(old)
+        ent[24:32] = struct.pack("<HHI", len(raw), 0xFFFF, binascii.crc32(raw, 0xFFFFFFFF) & 0xFFFFFFFF)
+        _put_entry(nvs, page, slot, ent)
+        nvs[_slot_offset(page, slot + 1) : _slot_offset(page, slot + old[2])] = raw.ljust(room, b"\xff")
 
 
 def write_atomic(path: Path, data: bytes) -> None:
@@ -326,7 +339,7 @@ def flash_nvs(image: Path, base_nvs: Path, args: argparse.Namespace) -> None:
             fail("another program is flashing a board. Nothing was flashed.")
         time.sleep(1.0)  # a running studio polls this lock and closes the port within a second
         cmd = [
-            "uvx", "--from", "esptool", "esptool",
+            "uvx", "--from", "esptool", "esptool", "--chip", "esp32s3",
             "--port", port, "--baud", "921600",
             "write-flash", hex(NVS_OFFSET), str(image),
         ]
@@ -585,8 +598,7 @@ def audit_profile_and_theme(nvs_path: Path, theme_path: Path) -> dict:
     pack_state = "not built"
     if theme_path.exists():
         try:
-            files = read_pack(theme_path.read_bytes())
-            idx_json = read_index(files)
+            files, idx_json = check_pack(theme_path.read_bytes())
             n_files = len(files)
             hide_subtitle = idx_json.get("hide_subtitle")
             has_robot2 = any(e.get("name") == "robot_2" for e in idx_json["emoji_collection"])
