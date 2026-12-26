@@ -388,7 +388,7 @@ class MochiCompanionApp:
     ) -> dict:
         t0 = time.perf_counter()
         known_name("event_type", event_type, engine.EVENT_EFFECTS)
-        if emotion_override:
+        if emotion_override is not None:
             known_name("emotion", emotion_override, engine.ALL_21_EMOTIONS)
         with self.lock:
             if emotion_override:
@@ -551,6 +551,7 @@ class MochiCompanionApp:
         args = {name: value for name, value in (arguments or {}).items() if value is not None}
         for name in ("r", "g", "b", "brightness", "volume"):
             self_awareness.json_field(args, name, "a number")
+        self_awareness.json_field(args, "url", "text")
         with self.lock:
             if tool_name == "self.screen.preview_image" and "url" not in args:
                 args["url"] = f"{self.base_http_url}/api/hud.png"
@@ -960,7 +961,9 @@ class MochiCompanionRequestHandler(http.server.BaseHTTPRequestHandler):
                         msg = self_awareness.parse_client_json(payload)
                     except Exception:
                         continue
-                    if not isinstance(msg, dict):
+                    if not isinstance(msg, dict) or not all(
+                        isinstance(msg.get(name), (str, type(None))) for name in ("text", "question")
+                    ):
                         continue
                     mtype = msg.get("type", "")
                     if mtype == "hello":

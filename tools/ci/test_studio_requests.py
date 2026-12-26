@@ -16,6 +16,7 @@ import os
 import socket
 import sys
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -145,6 +146,7 @@ class StudioRequests(unittest.TestCase):
         cases = [
             ("/api/interact", {"event_type": ["chat_hello"]}, "event_type"),
             ("/api/interact", {"emotion": 5}, "emotion"),
+            ("/api/interact", {"emotion": ""}, "emotion"),
             ("/api/interact", {"detail": {"a": 1}}, "detail"),
             ("/api/workspace-event", {"workspace_event": {}}, "workspace_event"),
             ("/api/workspace-event", {"workspace_event": "git_commit", "detail": 5}, "detail"),
@@ -162,6 +164,7 @@ class StudioRequests(unittest.TestCase):
             ("/api/mcp", {"tool": "self.audio_speaker.set_volume", "arguments": {"volume": "loud"}}, "volume"),
             ("/api/mcp", {"tool": "self.screen.set_brightness", "arguments": {"brightness": {}}}, "brightness"),
             ("/api/mcp", {"tool": "self.led.set_color", "arguments": {"r": 1, "g": "x", "b": 3}}, "g must"),
+            ("/api/mcp", {"tool": "self.screen.preview_image", "arguments": {"url": 5}}, "url"),
             ("/api/mcp", {"tool": "mochi_get_recent_memories", "arguments": {"limit": "all"}}, "limit"),
         ]
         for path, text in (("/api/reflex", '{"distance_cm": NaN}'), ("/api/reflex", '{"audio_rms": 1e999}'),
@@ -173,10 +176,10 @@ class StudioRequests(unittest.TestCase):
             with self.subTest(path=path, body=str(body)[:80]), \
                  mock.patch.object(self.app.supervisor, "request_manual_rescue", side_effect=AssertionError("reset")):
                 self.assert_refused(path, body, needle)
-        for body, needle in (({**rpc, "params": [1]}, "params"), ({**rpc, "params": {"name": 5}}, "name"),
+        for body, needle in (({**rpc, "params": [1]}, "params"), ({**rpc, "params": {"name": 5}}, "name"), ({**rpc, "method": 5}, "method"),
                              ({**rpc, "params": {"name": "self.led.set_color", "arguments": {"r": "x"}}}, "r must"),
                              ({**rpc, "params": {"name": "mochi_get_recent_memories", "arguments": {"limit": []}}}, "limit")):
-            with self.subTest(rpc=body["params"]):
+            with self.subTest(rpc=body):
                 before = self.robot()
                 status, answer = self.post("/api/mcp", body)
                 self.assertEqual((status, answer["id"], answer["error"]["code"]), (200, 7, -32602))
@@ -201,6 +204,7 @@ class StudioRequests(unittest.TestCase):
             ("/api/serial/yield", {"seconds": 1.5}, "yield_remaining_s", 1.5),
             ("/api/mcp", {"tool": "self.audio_speaker.set_volume", "arguments": {"volume": 40}}, "ok", True),
             ("/api/mcp", {"tool": "self.audio_speaker.set_volume", "arguments": {"volume": None}}, "ok", True),
+            ("/api/mcp", {"tool": "self.screen.preview_image", "arguments": {"url": None}}, "ok", True),
             ("/api/mcp", {"tool": "self.led.set_color", "arguments": {"r": None, "g": 2, "b": 3}}, "ok", True),
             ("/api/mcp", {"tool": "mochi_get_recent_memories", "arguments": {"limit": 2.0}}, "ok", True),
             ("/api/interact", '{"detail": "\\ud83d\\ude00"}', "ok", True),
@@ -211,7 +215,9 @@ class StudioRequests(unittest.TestCase):
                 self.assertEqual((status, answer.get(key)), (200, expected))
 
     def test_websocket_survives_messages_it_cannot_use(self):
-        frames = ("[1, 2]", "5", '{"type": "hello", "x": NaN}', '{"type": ["mcp"]}',
+        before = self.robot()
+        frames = ("[1, 2]", "5", '{"type": "hello", "x": NaN}', '{"type": ["mcp"]}', '{"type": "chat", "text": 5}',
+                  '{"type": "self_query", "question": ["a"]}', '{"type": "mcp", "payload": {"tool": 5}}',
                   '{"type": "mcp", "payload": {"id": 1, "method": "tools/call", "params": [1]}}')
         lines = [
             "GET /ws HTTP/1.1", f"Host: localhost:{self.port}", "Upgrade: websocket", "Connection: Upgrade",
@@ -231,6 +237,37 @@ class StudioRequests(unittest.TestCase):
                 pass
         self.assertEqual(answers[0]["payload"]["error"]["code"], -32602)
         self.assertEqual((answers[1]["id"], answers[1]["result"]), (2, {}))
+        self.assertEqual(self.robot(), before)
+
+    def test_mcp_pipe_survives_messages_it_cannot_use(self):
+        near, far = socket.socketpair()
+        self.addCleanup(far.close)
+        far.settimeout(10)
+        call = {"jsonrpc": "2.0", "method": "tools/call"}
+        frames = ("not json", "[1]", '{"a": NaN}', '{"tool": 5}', "[" * 100_000,
+                  '{"type": "mcp", "payload": {"tool": "self.led.set_color", "arguments": {"r": "x"}}}',
+                  json.dumps({**call, "id": 1, "params": {"name": 5}}), json.dumps({**call, "id": 2, "params": [1]}))
+        pipe = studio.self_awareness.XiaozhiMcpPipeBridge(self.app, "ws://pipe.example/")
+        before = self.robot()
+        with mock.patch.object(studio.self_awareness.socket, "create_connection", return_value=near):
+            serve = threading.Thread(target=pipe._connect_and_serve_once, daemon=True)
+            serve.start()
+            while b"\r\n\r\n" not in far.recv(4096):
+                pass
+            far.sendall(b"HTTP/1.1 101 Switching Protocols\r\n\r\n")
+            time.sleep(0.05)  # the pipe drops what arrives together with the handshake
+            for text in (*frames, '{"jsonrpc": "2.0", "id": 3, "method": "ping"}'):
+                far.sendall(studio.self_awareness.ws_encode_frame(text))
+            answers = [json.loads(studio.self_awareness.ws_recv_frame(far)[1]) for _ in range(3)]
+            self.assertIsNone(pipe.last_tool_called)
+            far.sendall(studio.self_awareness.ws_encode_frame(json.dumps({**call, "id": 4, "params": {"name": "mochi_get_homeostasis"}})))
+            self.assertIn("result", json.loads(studio.self_awareness.ws_recv_frame(far)[1]))
+            far.shutdown(socket.SHUT_WR)
+            serve.join(10)
+        self.assertEqual([a["id"] for a in answers], [1, 2, 3])
+        self.assertEqual([a.get("error", {}).get("code") for a in answers], [-32602, -32602, None])
+        self.assertEqual(pipe.last_tool_called, "mochi_get_homeostasis")
+        self.assertEqual(self.robot()[2:], before[2:])
 
     def test_unknown_event_on_the_command_line(self):
         err = io.StringIO()

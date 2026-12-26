@@ -555,7 +555,7 @@ def _answer_mcp(app: "MochiCompanionApp", body: dict[str, Any]) -> dict[str, Any
         return app.handle_mcp_dispatch(tool_name, arguments=args)
 
     req_id = body.get("id")
-    method = str(body.get("method", ""))
+    method = json_field(body, "method", "text", "")
     params = json_field(body, "params", "an object", {})
 
     if method == "initialize":
@@ -928,20 +928,23 @@ class XiaozhiMcpPipeBridge:
                 sock.sendall(ws_encode_frame(payload, opcode=0xA, mask=True))
                 continue
             if opcode == 0x1:  # Text JSON-RPC
-                msg_obj = parse_client_json(payload)
+                try:
+                    msg_obj = parse_client_json(payload)
+                except (ValueError, RecursionError):
+                    continue
                 if not isinstance(msg_obj, dict):
                     continue
                 # Unwrap if wrapped in {"type": "mcp", "payload": {...}}
                 inner = msg_obj.get("payload") if msg_obj.get("type") == "mcp" else msg_obj
                 if isinstance(inner, dict):
-                    method = inner.get("method", "")
-                    if method == "tools/call":
-                        params = inner.get("params")
-                        with self.lock:
-                            self.last_tool_called = params.get("name") if isinstance(params, dict) else None
-                    rpc_resp = handle_mcp_jsonrpc(self.app, inner)
+                    try:
+                        rpc_resp = handle_mcp_jsonrpc(self.app, inner)
+                    except BadRequest:
+                        continue
                     with self.lock:
                         self.requests_served += 1
+                        if inner.get("method") == "tools/call" and "error" not in rpc_resp:
+                            self.last_tool_called = (inner.get("params") or {}).get("name")
                     if inner.get("id") is not None:
                         out_obj = (
                             {"type": "mcp", "payload": rpc_resp}
