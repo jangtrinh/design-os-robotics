@@ -36,6 +36,16 @@ ROOT = Path(__file__).resolve().parent.parent
 OUT_DIR = ROOT / "themes" / "procedural-mochi"
 ARTIFACT_DIR = Path(os.environ["ARTIFACT_DIR"]) if os.environ.get("ARTIFACT_DIR") else None
 
+sys.path.insert(0, str(ROOT / "tools"))
+from mmap_assets import (  # noqa: E402
+    PARTITION_BYTES,
+    RESERVE_BYTES,
+    AssetPackError,
+    check_models,
+    read_index,
+    read_pack,
+)
+
 
 class Morph(NamedTuple):
     stage: int = 1
@@ -366,6 +376,17 @@ def patch_srmodels_mochi_fst(raw_srmodels: bytes) -> bytes:
     return raw_srmodels
 
 
+def find_srmodels(base_bin: Path) -> Path | None:
+    """The MultiNet model unpacked next to the dump, if there is one."""
+    for candidate in (
+        base_bin.parent.parent / "unpacked-assets" / "srmodels_mn6_en.bin",
+        ROOT / "unpacked-assets" / "srmodels_mn6_en.bin",
+    ):
+        if candidate.is_file():
+            return candidate
+    return None
+
+
 def compute_mmap_assets_21_bytes(
     gif_bytes_by_emotion: dict[str, bytes],
     base_bin: Path,
@@ -373,35 +394,19 @@ def compute_mmap_assets_21_bytes(
     dedup_identical: bool = False,
     quiet: bool = False,
 ) -> tuple[bytes, int]:
-    d_base = base_bin.read_bytes()
-    nf, _, _ = struct.unpack("<III", d_base[:12])
-    tend = 12 + nf * 44
-    base_files = {}
-    ordered_names = []
-    for i in range(nf):
-        ent = d_base[12 + i * 44 : 12 + (i + 1) * 44]
-        name = ent[:32].split(b"\x00", 1)[0].decode("utf-8")
-        sz, off, w, h = struct.unpack("<IIHH", ent[32:44])
-        base_files[name] = (d_base[tend + off + 2 : tend + off + 2 + sz], w, h)
-        ordered_names.append(name)
+    base_files = read_pack(base_bin.read_bytes())
+    ordered_names = list(base_files)
 
-    if srmodels_bin is None:
-        for candidate in (
-            base_bin.parent.parent / "unpacked-assets" / "srmodels_mn6_en.bin",
-            ROOT / "unpacked-assets" / "srmodels_mn6_en.bin",
-        ):
-            if candidate.is_file():
-                srmodels_bin = candidate
-                break
+    srmodels_bin = srmodels_bin or find_srmodels(base_bin)
 
-    idx_obj = json.loads(base_files["index.json"][0].decode("utf-8"))
+    idx_obj = read_index(base_files)
     idx_obj["hide_subtitle"] = True
     idx_obj["skin"]["light"]["text_color"] = "#ffffff"
     idx_obj["skin"]["light"]["background_color"] = "#000000"
     idx_obj["skin"]["dark"]["text_color"] = "#ffffff"
     idx_obj["skin"]["dark"]["background_color"] = "#000000"
 
-    if srmodels_bin is not None and srmodels_bin.is_file():
+    if srmodels_bin is not None:
         srmodels_payload = patch_srmodels_mochi_fst(srmodels_bin.read_bytes())
         idx_obj["multinet_model"] = {
             "language": "en",
@@ -448,16 +453,13 @@ def compute_mmap_assets_21_bytes(
     # Preserve 0000.p3 if present in existing procedural theme binary
     prev_bin = ROOT / "themes/procedural-mochi-fullvien-240x320.bin"
     if prev_bin.exists() and "0000.p3" not in ordered_names:
-        ds = prev_bin.read_bytes()
-        nfs, _, _ = struct.unpack("<III", ds[:12])
-        tends = 12 + nfs * 44
-        for i in range(nfs):
-            ent = ds[12 + i * 44 : 12 + (i + 1) * 44]
-            nm = ent[:32].split(b"\x00", 1)[0].decode("utf-8")
-            sz, off, w, h = struct.unpack("<IIHH", ent[32:44])
-            if nm == "0000.p3":
-                out_entries.append(("0000.p3", ds[tends + off + 2 : tends + off + 2 + sz], w, h))
-                break
+        try:
+            previous = read_pack(prev_bin.read_bytes())
+        except AssetPackError as exc:
+            print(f"warning: {prev_bin.name} is damaged ({exc}); not taking 0000.p3 from it", file=sys.stderr)
+            previous = {}
+        if "0000.p3" in previous:
+            out_entries.append(("0000.p3", *previous["0000.p3"]))
 
     table_buf = bytearray()
     data_buf = bytearray()
@@ -478,6 +480,7 @@ def compute_mmap_assets_21_bytes(
     body = bytes(table_buf + data_buf)
     checksum = sum(body) & 0xFFFF
     header = struct.pack("<III", len(out_entries), checksum, len(body))
+    read_index(read_pack(header + body))
     return header + body, checksum
 
 
@@ -513,6 +516,26 @@ def _load_genome_arg(raw: str | None) -> dict[str, Any]:
     if isinstance(data, dict) and isinstance(data.get("genome"), dict):
         return dict(data["genome"])
     return dict(data) if isinstance(data, dict) else {}
+
+
+def check_inputs(base_bin: Path, srmodels_bin: Path | None) -> None:
+    """Refuse a damaged base dump or model file: repacking would give the damage a fresh, valid checksum."""
+    try:
+        files = read_pack(base_bin.read_bytes())
+        read_index(files)
+        for name in ("srmodels.bin", "background_dark.raw"):
+            if name not in files:
+                raise AssetPackError(f"{name} is missing")
+    except AssetPackError as exc:
+        raise AssetPackError(f"{base_bin}: {exc}. Read the partition from your board again") from exc
+    srmodels_bin = srmodels_bin or find_srmodels(base_bin)
+    if srmodels_bin is not None:
+        try:
+            check_models(srmodels_bin.read_bytes())
+        except OSError as exc:
+            raise AssetPackError(f"wake-word model {srmodels_bin}: {exc.strerror}") from exc
+        except AssetPackError as exc:
+            raise AssetPackError(f"wake-word model {srmodels_bin}: {exc}") from exc
 
 
 def _degrade_steps(morph: Morph) -> list[tuple[str, Morph]]:
@@ -602,13 +625,13 @@ def main() -> int:
     ap.add_argument(
         "--partition-bytes",
         type=int,
-        default=5_636_096,
+        default=PARTITION_BYTES,
         help="0xAA0000 assets partition byte size (default: 5,636,096)",
     )
     ap.add_argument(
         "--reserve-bytes",
         type=int,
-        default=16_384,
+        default=RESERVE_BYTES,
         help="mandatory safety reserve inside the assets partition (default: 16,384)",
     )
     ap.add_argument(
@@ -622,13 +645,26 @@ def main() -> int:
         help="deduplicate identical GIF payloads in the mmap assets data table",
     )
     args = ap.parse_args()
+    if not 0 < args.partition_bytes <= PARTITION_BYTES:
+        ap.error(f"--partition-bytes must be 1 to {PARTITION_BYTES}: 0xAA0000 plus that is the end of a 16 MB flash")
+    if args.reserve_bytes < 0:
+        ap.error("--reserve-bytes cannot be negative")
     args.base_bin = _resolve_base_bin(args.base_bin)
     if not args.base_bin.is_file():
         print(f"error: base assets dump not found: {args.base_bin}", file=sys.stderr)
         return 2
+    try:
+        check_inputs(args.base_bin, args.srmodels_bin)
+    except AssetPackError as exc:
+        print(f"error: {exc}. Nothing was written.", file=sys.stderr)
+        return 2
 
     evo_mode = args.stage is not None or args.genome_json is not None
-    genome_dict = _load_genome_arg(args.genome_json)
+    try:
+        genome_dict = _load_genome_arg(args.genome_json)
+    except ValueError:
+        print(f"error: --genome-json is neither an existing file nor JSON text: {args.genome_json}", file=sys.stderr)
+        return 2
     stage_val = int(args.stage) if args.stage is not None else int(genome_dict.get("stage", 1))
     if evo_mode:
         morph, phenotype_manifest = morph_from_stage_and_genome(stage_val, genome_dict)

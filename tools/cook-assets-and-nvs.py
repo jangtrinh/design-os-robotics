@@ -5,12 +5,24 @@
 Cook full-screen 240x320 esp_mmap_assets binary + HUD-enabled NVS image for RoBot.5320 (ESP32-S3 N16R8).
 """
 import argparse
-import binascii
 import json
 import struct
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tools"))
+import robotctl  # noqa: E402
+from mmap_assets import PARTITION_BYTES, RESERVE_BYTES, AssetPackError, read_index, read_pack  # noqa: E402
+
+
+def load_pack(path: Path) -> dict:
+    try:
+        files = read_pack(path.read_bytes())
+        read_index(files)
+        return files
+    except (OSError, AssetPackError) as exc:
+        sys.exit(f"error: {path}: {getattr(exc, 'strerror', None) or exc}. Nothing was written.")
 
 
 def build_fullvien_240x320(
@@ -18,27 +30,12 @@ def build_fullvien_240x320(
     fullvien_240_path: Path,
     out_path: Path,
 ) -> None:
-    d320 = base_320_path.read_bytes()
-    nf320, _, _ = struct.unpack("<III", d320[:12])
-    tend320 = 12 + nf320 * 44
-    files320 = {}
-    for i in range(nf320):
-        ent = d320[12 + i * 44 : 12 + (i + 1) * 44]
-        name = ent[:32].split(b"\x00", 1)[0].decode("utf-8")
-        sz, off, w, h = struct.unpack("<IIHH", ent[32:44])
-        files320[name] = (d320[tend320 + off + 2 : tend320 + off + 2 + sz], w, h)
-
-    d240 = fullvien_240_path.read_bytes()
-    nf240, _, _ = struct.unpack("<III", d240[:12])
-    tend240 = 12 + nf240 * 44
-    files240 = {}
-    ordered_names = []
-    for i in range(nf240):
-        ent = d240[12 + i * 44 : 12 + (i + 1) * 44]
-        name = ent[:32].split(b"\x00", 1)[0].decode("utf-8")
-        sz, off, w, h = struct.unpack("<IIHH", ent[32:44])
-        files240[name] = (d240[tend240 + off + 2 : tend240 + off + 2 + sz], w, h)
-        ordered_names.append(name)
+    files320 = load_pack(base_320_path)
+    files240 = load_pack(fullvien_240_path)
+    ordered_names = list(files240)
+    for name in ("background_dark.raw", "font_puhui_deepseek_20_4.bin", "srmodels.bin"):
+        if name not in files320:
+            sys.exit(f"error: {base_320_path}: {name} is missing. Nothing was written.")
 
     raw_hdr = files320["background_dark.raw"][0][:28]
     black_raw_320 = raw_hdr + (b"\x00" * (240 * 320 * 2))
@@ -66,6 +63,8 @@ def build_fullvien_240x320(
             out_entries.append(("index.json", new_index_bytes, 0, 0))
         elif name in ("background_dark.raw", "background_light.raw"):
             out_entries.append((name, black_raw_320, 0, 0))
+        else:
+            print(f"warning: {name} from {fullvien_240_path.name} is not carried over", file=sys.stderr)
 
     table_buf = bytearray()
     data_buf = bytearray()
@@ -79,7 +78,10 @@ def build_fullvien_240x320(
     body = bytes(table_buf + data_buf)
     checksum = sum(body) & 0xFFFF
     header = struct.pack("<III", len(out_entries), checksum, len(body))
-    out_path.write_bytes(header + body)
+    size, limit = len(header) + len(body), PARTITION_BYTES - RESERVE_BYTES
+    if size > limit:
+        sys.exit(f"error: the pack is {size:,d} bytes, the partition takes {limit:,d}. Nothing was written.")
+    robotctl.write_atomic(out_path, header + body)
     print(f"Built {out_path} ({len(header) + len(body)} bytes, checksum=0x{checksum:04x})")
 
 
@@ -91,17 +93,15 @@ def patch_nvs_hud(nvs_in: Path, nvs_out: Path, p_bat: int = -1, p_chg: int = -1)
     Setting p_bat=17 reads 0V on GPIO 17 (ADC2_CH6) and permanently reports 0% battery.
     Keep p_bat=-1, p_chg=-1 unless a hardware voltage divider is soldered.
     """
+    robotctl.require_nvs_dump(nvs_in)
     nvs = bytearray(nvs_in.read_bytes())
-    for idx, key_expected, new_val in [(113, "p_bat", p_bat), (114, "p_chg", p_chg)]:
-        off = 64 + idx * 32
-        ent = bytearray(nvs[off : off + 32])
-        key = ent[8:24].split(b"\x00", 1)[0].decode("utf-8")
-        assert key == key_expected, f"Expected {key_expected}, got {key}"
-        ent[24:28] = struct.pack("<i", new_val)
-        crc = binascii.crc32(bytes(ent[0:4] + ent[8:32]), 0xFFFFFFFF) & 0xFFFFFFFF
-        ent[4:8] = struct.pack("<I", crc)
-        nvs[off : off + 32] = ent
-    nvs_out.write_bytes(nvs)
+    try:
+        robotctl.check_nvs_image(nvs)
+        robotctl.set_nvs_int(nvs, "lcd_cfg", "p_bat", p_bat)
+        robotctl.set_nvs_int(nvs, "lcd_cfg", "p_chg", p_chg)
+    except robotctl.NvsError as exc:
+        sys.exit(f"error: {nvs_in}: {exc}. {nvs_out.name} was not written.")
+    robotctl.write_atomic(nvs_out, nvs)
     print(f"Wrote {nvs_out} ({len(nvs)} bytes, p_bat={p_bat}, p_chg={p_chg})")
 
 

@@ -29,6 +29,9 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tools"))
+from mmap_assets import AssetPackError, read_index, read_pack  # noqa: E402
+
 PROFILE_DIR = ROOT / os.environ.get("ROBOT_PROFILE_DIR", "profiles/example-esp32s3-n16r8")
 DEFAULT_NVS = PROFILE_DIR / "nvs-hud-enabled.bin"
 ORIG_NVS = PROFILE_DIR / "partitions/03-nvs-0x009000.bin"
@@ -578,31 +581,24 @@ def audit_profile_and_theme(nvs_path: Path, theme_path: Path) -> dict:
     theme_ok = False
     hide_subtitle = None
     has_robot2 = False
-    checksum_ok = False
     n_files = 0
+    pack_state = "not built"
     if theme_path.exists():
-        tb = theme_path.read_bytes()
-        n_files, stored_cs, calc_len = struct.unpack("<III", tb[:12])
-        data_start = 12 + n_files * 44
-        calc_cs = sum(tb[12 : 12 + calc_len]) & 0xFFFF
-        checksum_ok = (stored_cs == calc_cs)
-        for i in range(n_files):
-            ent = tb[12 + i * 44 : 12 + (i + 1) * 44]
-            fname = ent[:32].split(b"\x00", 1)[0].decode("utf-8", "replace")
-            if fname == "index.json":
-                sz_i, off_i, _, _ = struct.unpack("<IIHH", ent[32:44])
-                raw_i = tb[data_start + off_i + 2 : data_start + off_i + 2 + sz_i]
-                idx_json = json.loads(raw_i.rstrip(b"\x00").decode("utf-8", "replace"))
-                hide_subtitle = idx_json.get("hide_subtitle")
-                emojis = idx_json.get("emoji_collection", [])
-                has_robot2 = any(e.get("name") == "robot_2" for e in emojis)
-                break
-        theme_ok = checksum_ok and (hide_subtitle is True) and has_robot2
+        try:
+            files = read_pack(theme_path.read_bytes())
+            idx_json = read_index(files)
+            n_files = len(files)
+            hide_subtitle = idx_json.get("hide_subtitle")
+            has_robot2 = any(e.get("name") == "robot_2" for e in idx_json["emoji_collection"])
+            theme_ok = (hide_subtitle is True) and has_robot2
+            pack_state = "OK"
+        except AssetPackError as exc:
+            pack_state = f"DAMAGED ({exc})"
 
     checks = [
         ("Battery ADC Guard (RB5320)", p_bat == -1 and p_chg == -1, f"p_bat={p_bat}, p_chg={p_chg} (TP4056 power-only, 0% ghost disabled)"),
         ("Face-Only Mode (No Chat UI)", u_wch == 0 and hide_subtitle is True, f"u_wch={u_wch}, hide_subtitle={hide_subtitle}"),
-        ("Procedural Mochi-21 Assets", theme_ok, f"{n_files} assets, checksum={'OK' if checksum_ok else 'ERR'}, robot_2={'OK' if has_robot2 else 'MISSING'}"),
+        ("Procedural Mochi-21 Assets", theme_ok, f"{n_files} assets, pack={pack_state}, robot_2={'OK' if has_robot2 else 'MISSING'}"),
         ("Dark Mode + Idle Weather + LED", theme_mode == "dark" and en_weather == 1 and led_vis == 1, f"theme={theme_mode}, weather={en_weather}, led_vis={led_vis}"),
     ]
     return {"ssid": ssid, "checks": checks}

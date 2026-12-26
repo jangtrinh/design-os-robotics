@@ -628,7 +628,7 @@ class MochiCompanionApp:
                 "lan_reachable": False,
                 "lan_ip": "Wi-Fi LAN",
                 "lan_rtt_ms": None,
-                "nvs_checks_passed": 4,
+                "nvs_checks_passed": 0,
                 "nvs_checks_total": 4,
             }
         self.hardware_cache = summary

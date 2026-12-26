@@ -179,6 +179,7 @@ python3 tools/cook-procedural-avatar.py --stage 4 --curiosity 0.85 --affection 0
 If `profiles/esp32-s3-1.54-ipex-v2.5-otto/08-assets-0xAA0000.bin` is present locally, the script also writes a ready-to-flash `themes/procedural-mochi-fullvien-240x320.bin` image (`checksum = 0xda16` when paired with `srmodels_mn6_en.bin`, leaving `+64.9 KB` safety headroom in `0xAA0000`) and prints the exact `esptool` command:
 
 ```bash
+python3 tools/mmap_assets.py themes/procedural-mochi-fullvien-240x320.bin && \
 python3 -m esptool --chip esp32s3 -p /dev/cu.usbmodem<port> -b 921600 \
   write_flash 0xAA0000 themes/procedural-mochi-fullvien-240x320.bin
 ```
@@ -287,6 +288,7 @@ All numbers below are **single-run host measurements** produced on Apple Silicon
 | [`tools/cook-procedural-avatar.py`](tools/cook-procedural-avatar.py) | Render all 21 `240×240` 8-color Mochi GIFs (`217.67 KB`), apply optional `EVO-02` phenotype traits (`--stage`, `--curiosity`, `--affection`, `--playfulness`, `--resilience`), and repack `08-assets-0xAA0000.bin` (with optional `--srmodels` `ESP-SR MultiNet6` wake-word replacement). |
 | [`tools/benchmark-avatar-perf.py`](tools/benchmark-avatar-perf.py) | Measure LZW compression ratios, horizontal RLE span density, dirty-pixel ratios, and host decode times across all 21 GIFs. |
 | [`tools/robotctl.py`](tools/robotctl.py) | Unified CLI (`health`, `preview`, `verify`) for non-intrusive (`DTR=False, RTS=False`) USB-JTAG + LAN health diagnostics with `--wdt-rescue {off,notify,auto}` and side-by-side HTML avatar preview. |
+| [`tools/mmap_assets.py`](tools/mmap_assets.py) | Check an `esp_mmap_assets` pack before flashing: checksum, file table, `index.json`, wake-word model and partition size. Reads only; exits 1 on a damaged or oversized pack. |
 | [`tools/cook-assets-and-nvs.py`](tools/cook-assets-and-nvs.py) | Inspect and repack `esp_mmap_assets` (`0xAA0000`) and NVS (`0x9000`) partitions. |
 | [`tools/xtensa-disasm.py`](tools/xtensa-disasm.py) | Disassemble Xtensa LX7 instruction windows from `ota_1` (`0x560000`) firmware binaries. |
 | [`tools/mochi-soul-engine/engine.py`](tools/mochi-soul-engine/engine.py) | 4D homeostasis state machine (`Energy`, `Hunger`, `Bond`, `Mood`), `EVO-01` Relative-Share Personality Genome, `EVO-02` Dual-Track Phenotype, `EVO-03` SQLite WAL Dream Consolidation, and 5 growth stages. |
