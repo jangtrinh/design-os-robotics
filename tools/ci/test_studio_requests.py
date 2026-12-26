@@ -140,6 +140,94 @@ class StudioRequests(unittest.TestCase):
         status, answer = self.post("/api/interact", {"emotion": "sleepy"})
         self.assertEqual((status, answer["emotion"]), (200, "sleepy"))
 
+    def test_values_of_the_wrong_type_are_refused(self):
+        rpc = {"jsonrpc": "2.0", "id": 7, "method": "tools/call"}
+        cases = [
+            ("/api/interact", {"event_type": ["chat_hello"]}, "event_type"),
+            ("/api/interact", {"emotion": 5}, "emotion"),
+            ("/api/interact", {"detail": {"a": 1}}, "detail"),
+            ("/api/workspace-event", {"workspace_event": {}}, "workspace_event"),
+            ("/api/workspace-event", {"workspace_event": "git_commit", "detail": 5}, "detail"),
+            ("/api/reflex", {"distance_cm": "abc"}, "distance_cm"),
+            ("/api/reflex", {"distance_cm": True}, "distance_cm"),
+            ("/api/reflex", {"distance_cm": 5, "audio_rms": "loud"}, "audio_rms"),
+            ("/api/self/ask", {"question": 5}, "question"),
+            ("/api/self/mcp-pipe", {"endpoint_url": 5}, "endpoint_url"),
+            ("/api/dream", {"dry_run": "false"}, "dry_run"),
+            ("/api/watchdog/rescue", {"confirm": "false"}, "confirm"),
+            ("/api/watchdog/rescue", {"confirm": True, "force": 1}, "force"),
+            ("/api/serial/yield", {"seconds": "abc"}, "seconds"),
+            ("/api/mcp", {"tool": 5}, "tool"),
+            ("/api/mcp", {"tool": "self.audio_speaker.set_volume", "arguments": [80]}, "arguments"),
+            ("/api/mcp", {"tool": "self.audio_speaker.set_volume", "arguments": {"volume": "loud"}}, "volume"),
+            ("/api/mcp", {"tool": "self.screen.set_brightness", "arguments": {"brightness": {}}}, "brightness"),
+            ("/api/mcp", {"tool": "self.led.set_color", "arguments": {"r": 1, "g": "x", "b": 3}}, "g must"),
+            ("/api/mcp", {"tool": "mochi_get_recent_memories", "arguments": {"limit": "all"}}, "limit"),
+        ]
+        for path, text in (("/api/reflex", '{"distance_cm": NaN}'), ("/api/reflex", '{"audio_rms": 1e999}'),
+                           ("/api/reflex", '{"audio_rms": 1' + "0" * 400 + "}"), ("/api/reflex", "[1]"), ("/api/interact", "{"),
+                           ("/api/mcp", '{"tool": "self.Otto.walk", "arguments": {"steps": 1e999}}')):
+            cases.append((path, text, "Invalid JSON"))
+        for path, body, needle in cases:
+            with self.subTest(path=path, body=str(body)[:80]), \
+                 mock.patch.object(self.app.supervisor, "request_manual_rescue", side_effect=AssertionError("reset")):
+                self.assert_refused(path, body, needle)
+        for body, needle in (({**rpc, "params": [1]}, "params"), ({**rpc, "params": {"name": 5}}, "name"),
+                             ({**rpc, "params": {"name": "self.led.set_color", "arguments": {"r": "x"}}}, "r must"),
+                             ({**rpc, "params": {"name": "mochi_get_recent_memories", "arguments": {"limit": []}}}, "limit")):
+            with self.subTest(rpc=body["params"]):
+                before = self.robot()
+                status, answer = self.post("/api/mcp", body)
+                self.assertEqual((status, answer["id"], answer["error"]["code"]), (200, 7, -32602))
+                self.assertIn(needle, answer["error"]["message"])
+                self.assertEqual(self.robot(), before)
+
+    def test_genome_values_of_the_wrong_type_are_refused(self):
+        with mock.patch.dict(os.environ, {"MOCHI_DEV": "1"}):
+            for genome in ({"curiosity": "high"}, {"affection": True}, {"chronotype_shift": []}):
+                with self.subTest(genome=genome):
+                    self.assert_refused("/api/genome", {"action": "set", "genome": genome}, next(iter(genome)))
+            status, answer = self.post("/api/genome", {"action": "set", "genome": {"curiosity": 0.7}})
+            self.assertEqual((status, answer["genome"]["curiosity"]), (200, 0.7))
+
+    def test_values_of_the_right_type_are_accepted(self):
+        for path, body, key, expected in (
+            ("/api/interact", {"emotion": None, "detail": None}, "ok", True),
+            ("/api/reflex", {}, "ok", True),
+            ("/api/reflex", {"distance_cm": 65, "audio_rms": 1e308}, "ok", True),
+            ("/api/reflex", {"distance_cm": 9000, "audio_rms": None}, "distance_cm", 400.0),
+            ("/api/dream", {"dry_run": True}, "ok", True),
+            ("/api/serial/yield", {"seconds": 1.5}, "yield_remaining_s", 1.5),
+            ("/api/mcp", {"tool": "self.audio_speaker.set_volume", "arguments": {"volume": 40}}, "ok", True),
+            ("/api/mcp", {"tool": "mochi_get_recent_memories", "arguments": {"limit": 2.0}}, "ok", True),
+            ("/api/self/ask", {"question": "who are you"}, "ok", True),
+        ):
+            with self.subTest(path=path, body=str(body)[:80]):
+                status, answer = self.post(path, body)
+                self.assertEqual((status, answer.get(key)), (200, expected))
+
+    def test_websocket_survives_messages_it_cannot_use(self):
+        frames = ("[1, 2]", "5", '{"type": "hello", "x": NaN}', '{"type": ["mcp"]}',
+                  '{"type": "mcp", "payload": {"id": 1, "method": "tools/call", "params": [1]}}')
+        lines = [
+            "GET /ws HTTP/1.1", f"Host: localhost:{self.port}", "Upgrade: websocket", "Connection: Upgrade",
+            f"Sec-WebSocket-Key: {base64.b64encode(os.urandom(16)).decode()}", "Sec-WebSocket-Version: 13",
+        ]
+        with socket.create_connection(("127.0.0.1", self.port), timeout=10) as sock:
+            sock.sendall(("\r\n".join(lines) + "\r\n\r\n").encode())
+            head = b""
+            while b"\r\n\r\n" not in head:
+                head += sock.recv(1)
+            studio.self_awareness.ws_recv_frame(sock)  # the greeting
+            for text in (*frames, '{"jsonrpc": "2.0", "id": 2, "method": "ping"}'):
+                sock.sendall(studio.self_awareness.ws_encode_frame(text, mask=True))
+            answers = [json.loads(studio.self_awareness.ws_recv_frame(sock)[1]) for _ in range(2)]
+            sock.shutdown(socket.SHUT_WR)
+            while sock.recv(4096):
+                pass
+        self.assertEqual(answers[0]["payload"]["error"]["code"], -32602)
+        self.assertEqual((answers[1]["id"], answers[1]["result"]), (2, {}))
+
     def test_unknown_event_on_the_command_line(self):
         err = io.StringIO()
         with mock.patch.object(sys, "argv", ["app.py", "--event", "build_fail"]), \

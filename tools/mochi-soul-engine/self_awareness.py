@@ -16,6 +16,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import math
 import os
 import socket
 import ssl
@@ -29,6 +30,38 @@ if TYPE_CHECKING:
     from app import MochiCompanionApp
 
 WS_MAGIC_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+JSON_KINDS = {"text": str, "a number": (int, float), "true or false": bool, "an object": dict}
+
+
+class BadRequest(ValueError):
+    """The studio cannot use a value the client sent. Raised before anything changes."""
+
+
+def json_field(body: dict[str, Any], name: str, kind: str, default: Any = None) -> Any:
+    """Read one field of a client's object. Missing or null gives the default; another type is refused."""
+    value = body.get(name)
+    if value is None:
+        return default
+    if not isinstance(value, JSON_KINDS[kind]) or (kind == "a number" and isinstance(value, bool)):
+        raise BadRequest(f"{name} must be {kind}")
+    return value
+
+
+def parse_client_json(raw: bytes) -> Any:
+    """Parse JSON, refusing NaN, Infinity and numbers too large for a float."""
+
+    def finite(text: str) -> float:
+        value = float(text)
+        if not math.isfinite(value):
+            raise ValueError(f"{text} is not a JSON number")
+        return value
+
+    def whole(text: str) -> int:
+        finite(text)
+        return int(text)
+
+    return json.loads(raw.decode("utf-8"), parse_float=finite, parse_int=whole, parse_constant=finite)
 
 STAGE_THRESHOLDS_XP = {
     1: (0, 80, "Stage 2: Curious Mochi (cần >= 80 XP)"),
@@ -478,6 +511,16 @@ MCP_SELF_TOOLS_SCHEMA: list[dict[str, Any]] = [
 
 
 def handle_mcp_jsonrpc(app: "MochiCompanionApp", body: dict[str, Any]) -> dict[str, Any]:
+    """Answer an MCP request. Unusable parameters give a JSON-RPC error, or `BadRequest` for the Studio shorthand."""
+    try:
+        return _answer_mcp(app, body)
+    except BadRequest as exc:
+        if "jsonrpc" not in body and "method" not in body:
+            raise
+        return {"jsonrpc": "2.0", "id": body.get("id"), "error": {"code": -32602, "message": str(exc)}}
+
+
+def _answer_mcp(app: "MochiCompanionApp", body: dict[str, Any]) -> dict[str, Any]:
     """
     Handle both:
       1) Standard MCP JSON-RPC 2.0 protocol requests (`initialize`, `tools/list`, `tools/call`,
@@ -486,8 +529,8 @@ def handle_mcp_jsonrpc(app: "MochiCompanionApp", body: dict[str, Any]) -> dict[s
     """
     # Shorthand Studio format: {"tool": "...", "arguments": {...}}
     if "jsonrpc" not in body and "method" not in body and "tool" in body:
-        tool_name = str(body.get("tool", "self.Otto.stop"))
-        args = body.get("arguments") or {}
+        tool_name = json_field(body, "tool", "text", "self.Otto.stop")
+        args = json_field(body, "arguments", "an object", {})
         if tool_name == "mochi_get_self_identity":
             snap = build_self_identity_snapshot(app)
             return {"ok": True, "tool": tool_name, "result": snap}
@@ -502,16 +545,16 @@ def handle_mcp_jsonrpc(app: "MochiCompanionApp", body: dict[str, Any]) -> dict[s
                 "result": {"evolution": snap["evolution"], "genome": snap["genome"], "dreams": snap["dreams"]},
             }
         if tool_name == "mochi_get_recent_memories":
-            lim = int(args.get("limit", 6))
+            lim = int(json_field(args, "limit", "a number", 6))
             return {"ok": True, "tool": tool_name, "result": app.get_recent_memories(limit=max(1, min(20, lim)))}
         if tool_name == "mochi_ask_self":
-            q = str(args.get("question", "Bạn là ai và trạng thái hiện tại thế nào?"))
+            q = json_field(args, "question", "text", "Bạn là ai và trạng thái hiện tại thế nào?")
             return answer_self_question(app, q)
         return app.handle_mcp_dispatch(tool_name, arguments=args)
 
     req_id = body.get("id")
     method = str(body.get("method", ""))
-    params = body.get("params") or {}
+    params = json_field(body, "params", "an object", {})
 
     if method == "initialize":
         return {
@@ -556,8 +599,8 @@ def handle_mcp_jsonrpc(app: "MochiCompanionApp", body: dict[str, Any]) -> dict[s
         }
 
     if method == "tools/call":
-        t_name = str(params.get("name", ""))
-        t_args = params.get("arguments") or {}
+        t_name = json_field(params, "name", "text", "")
+        t_args = json_field(params, "arguments", "an object", {})
         if t_name == "mochi_get_self_identity":
             snap = build_self_identity_snapshot(app)
             text_out = format_compact_context_block(snap) + "\n" + json.dumps(snap, ensure_ascii=False)
@@ -588,7 +631,7 @@ def handle_mcp_jsonrpc(app: "MochiCompanionApp", body: dict[str, Any]) -> dict[s
                 },
             }
         if t_name == "mochi_get_recent_memories":
-            lim = int(t_args.get("limit", 6))
+            lim = int(json_field(t_args, "limit", "a number", 6))
             mems = app.get_recent_memories(limit=max(1, min(20, lim)))
             return {
                 "jsonrpc": "2.0",
@@ -599,7 +642,7 @@ def handle_mcp_jsonrpc(app: "MochiCompanionApp", body: dict[str, Any]) -> dict[s
                 },
             }
         if t_name == "mochi_ask_self":
-            q = str(t_args.get("question", "Bạn là ai và trạng thái hiện tại thế nào?"))
+            q = json_field(t_args, "question", "text", "Bạn là ai và trạng thái hiện tại thế nào?")
             ans = answer_self_question(app, q)
             return {
                 "jsonrpc": "2.0",
@@ -883,15 +926,17 @@ class XiaozhiMcpPipeBridge:
                 sock.sendall(ws_encode_frame(payload, opcode=0xA, mask=True))
                 continue
             if opcode == 0x1:  # Text JSON-RPC
-                msg_obj = json.loads(payload.decode("utf-8"))
+                msg_obj = parse_client_json(payload)
+                if not isinstance(msg_obj, dict):
+                    continue
                 # Unwrap if wrapped in {"type": "mcp", "payload": {...}}
                 inner = msg_obj.get("payload") if msg_obj.get("type") == "mcp" else msg_obj
                 if isinstance(inner, dict):
                     method = inner.get("method", "")
                     if method == "tools/call":
-                        t_name = (inner.get("params") or {}).get("name")
+                        params = inner.get("params")
                         with self.lock:
-                            self.last_tool_called = t_name
+                            self.last_tool_called = params.get("name") if isinstance(params, dict) else None
                     rpc_resp = handle_mcp_jsonrpc(self.app, inner)
                     with self.lock:
                         self.requests_served += 1
