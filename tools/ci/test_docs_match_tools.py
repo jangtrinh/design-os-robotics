@@ -140,7 +140,7 @@ class DocsMatchTools(unittest.TestCase):
         pack = report("avatar-perf")["2. Procedural Mochi-21 (Code)"]["summary"]
         self.assertEqual((len(gifs), sum(gifs)), (21, pack["total_gif_bytes"]))
         self.assertAlmostEqual(pack["flash_free_mb"], (PARTITION_BYTES - pack["total_bin_bytes"]) / 2**20)
-        self.assert_figures(LIVING, r"\b(2\d\d\.\d\d)[ _]KB", f"{sum(gifs) / 1024:.2f}", at_least=10)
+        self.assert_figures(LIVING, r"(?<![\d.,])(2\d\d(?:\.\d\d)?)[ _]KB", f"{sum(gifs) / 1024:.2f}", f"{sum(gifs) / 1024:.0f}", at_least=10)
         self.assert_figures(LIVING, r"`([\d,]+)` bytes free", f"{PARTITION_BYTES - pack['total_bin_bytes']:,}")
         self.assert_figures(LIVING, r"→ ([\d,]+) B\b|\b(?:is|pack:) `?([\d,]+) B\b", ("", f"{pack['total_bin_bytes']:,}"))
         # A checksum depends on the fonts and the wake-word model in the reader's own dump.
