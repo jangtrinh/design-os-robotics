@@ -108,7 +108,7 @@ def main() -> int:
         print(f"FAIL  {args.pack.name}: {exc}. Do not flash it.", file=sys.stderr)
         return 1
     print(
-        f"OK  {args.pack.name}: {len(files)} files, {len(index['emoji_collection'])} faces, {len(data):,d} bytes, "
+        f"OK  {args.pack.name}: {len(files)} files, {len({e['file'] for e in index['emoji_collection']})} face GIFs, {len(data):,d} bytes, "
         f"checksum 0x{struct.unpack_from('<I', data, 4)[0]:04x}, {args.partition_bytes - len(data):,d} bytes free"
     )
     return 0
