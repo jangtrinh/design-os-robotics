@@ -692,7 +692,7 @@ def render_dashboard(usb: dict, lan: dict, cloud: list[dict], audit: dict, watch
 
 
 def cmd_health(args: argparse.Namespace) -> None:
-    if args.port != DEFAULT_PORT and not matching_ports(args.port):
+    if args.port != ANY_BOARD and not matching_ports(args.port):
         others = matching_ports(ANY_BOARD)
         fail(f"no device at {args.port}. " + (f"Connected: {', '.join(others)}." if others else "No board is connected."))
     nvs_path = Path(args.nvs)

@@ -82,6 +82,14 @@ class PortChoice(unittest.TestCase):
                 self.assertIn(WRONG, err)
                 self.assertIn(self.board, err)
 
+    def test_health_stops_when_the_port_from_the_environment_is_missing(self):
+        with mock.patch.object(robotctl, "DEFAULT_PORT", WRONG):
+            for argv in (["health"], ["dashboard"], ["health", "--port", WRONG]):
+                with self.subTest(argv=argv):
+                    code, out, err = self.health(*argv, cloud=lambda: self.fail("went on to the network"))
+                    self.assertEqual((code, out), (2, ""))
+                    self.assertIn(WRONG, err)
+
     def test_health_reports_when_no_board_is_plugged_in(self):
         self.boards = []
         code, out, _ = self.health("health")
