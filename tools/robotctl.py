@@ -36,7 +36,8 @@ PROFILE_DIR = ROOT / os.environ.get("ROBOT_PROFILE_DIR", "profiles/example-esp32
 DEFAULT_NVS = PROFILE_DIR / "nvs-hud-enabled.bin"
 ORIG_NVS = PROFILE_DIR / "partitions/03-nvs-0x009000.bin"
 DEFAULT_THEME = ROOT / "themes/procedural-mochi-fullvien-240x320.bin"
-DEFAULT_PORT = os.environ.get("ESPPORT", "/dev/cu.usbmodem*")
+ANY_BOARD = "/dev/cu.usbmodem*"
+DEFAULT_PORT = os.environ.get("ESPPORT", "").strip() or ANY_BOARD
 ROBOT_MAC_FULL = os.environ.get("ROBOT_MAC", "aa:bb:cc:dd:ee:ff").lower()
 ROBOT_MAC_FRAG = ROBOT_MAC_FULL.replace(":0", ":")
 ROBOT_LAN_IP = os.environ.get("ROBOT_IP", "")
@@ -308,8 +309,13 @@ def load_serial_supervisor():
     return sys.modules["serial_supervisor"]
 
 
+def matching_ports(port: str) -> list[str]:
+    """The devices a name or pattern stands for. A named device that is missing matches nothing."""
+    return sorted(glob.glob(port)) or ([port] if os.path.exists(port) else [])
+
+
 def resolve_flash_port(port: str) -> str:
-    found = sorted(glob.glob(port)) or ([port] if os.path.exists(port) else [])
+    found = matching_ports(port)
     if not found:
         fail(f"no board on {port}. Connect it, or name the port with --port. Nothing was flashed.")
     if len(found) > 1:
@@ -423,10 +429,11 @@ def fmt_uptime(ms: int) -> str:
 def probe_usb_and_serial(port: str, listen_sec: float = 0.6, state_cache: dict | None = None) -> dict:
     if state_cache is None:
         state_cache = {}
-    ports = sorted(glob.glob("/dev/cu.usbmodem*"))
-    target = port if os.path.exists(port) else (ports[0] if ports else None)
-    if not target:
-        return {"connected": False, "port": port, "lines": [], "error": "USB cable unplugged"}
+    found = matching_ports(port)
+    if not found:
+        reason = "USB cable unplugged" if port == ANY_BOARD else f"no device at {port}"
+        return {"connected": False, "port": port, "lines": [], "error": reason}
+    target = found[0]
 
     raw_bytes = b""
     err_msg = None
@@ -452,7 +459,7 @@ def probe_usb_and_serial(port: str, listen_sec: float = 0.6, state_cache: dict |
         finally:
             os.close(fd)
     except Exception as exc:
-        err_msg = str(exc)
+        err_msg = f"cannot read {target}: {exc}"
 
     text = ANSI_STRIP_RE.sub("", raw_bytes.decode("utf-8", "replace"))
     lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
@@ -487,7 +494,7 @@ def probe_usb_and_serial(port: str, listen_sec: float = 0.6, state_cache: dict |
     state_cache["err_count"] = err_count
 
     return {
-        "connected": True,
+        "connected": err_msg is None,
         "port": target,
         "bytes_read": len(raw_bytes),
         "uptime_ms": uptime_ms,
@@ -685,6 +692,9 @@ def render_dashboard(usb: dict, lan: dict, cloud: list[dict], audit: dict, watch
 
 
 def cmd_health(args: argparse.Namespace) -> None:
+    if args.port != DEFAULT_PORT and not matching_ports(args.port):
+        others = matching_ports(ANY_BOARD)
+        fail(f"no device at {args.port}. " + (f"Connected: {', '.join(others)}." if others else "No board is connected."))
     nvs_path = Path(args.nvs)
     theme_path = Path(args.theme_bin)
     state_cache: dict = {}

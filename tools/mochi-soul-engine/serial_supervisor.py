@@ -474,10 +474,7 @@ class SerialSupervisor:
 
     @staticmethod
     def _discover_port() -> Optional[str]:
-        env_p = os.environ.get("ESPPORT", "").strip()
-        if env_p and os.path.exists(env_p):
-            return env_p
-        candidates = sorted(glob.glob("/dev/cu.usbmodem*"))
+        candidates = sorted(glob.glob(os.environ.get("ESPPORT", "").strip() or "/dev/cu.usbmodem*"))
         return candidates[0] if candidates else None
 
     def _open_port_nonintrusive(self, port_path: str) -> Optional[int]:
