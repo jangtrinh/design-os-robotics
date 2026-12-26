@@ -38,7 +38,8 @@ RE_IDLE0 = re.compile(r"task_wdt:\s+-\s+IDLE0 \(CPU 0\)")
 RE_MAIN = re.compile(r"task_wdt: CPU 0: main")
 RE_LVGL = re.compile(r"Backtrace:.*\b0x4214[eE]041:")
 RE_BOOT = re.compile(r"(?:ESP-ROM:|rst:0x[0-9a-fA-F]+|boot:0x[0-9a-fA-F]+)")
-RE_DL = re.compile(r"waiting for download", re.IGNORECASE)
+RE_RUNNING = re.compile(r"boot:0x[0-9a-fA-F]+ \(SPI_")
+RE_DL = re.compile(r"waiting for download|boot:0x[0-9a-f]+ \(DOWNLOAD", re.IGNORECASE)
 RE_VER = re.compile(r"App version:\s+(\S+)")
 RE_ELF = re.compile(r"ELF file SHA256:\s+([0-9a-f]{8,})")
 RE_UPTIME = re.compile(r"\((\d+)\)\s+[A-Za-z0-9_]+:")
@@ -276,8 +277,11 @@ class WdtRescueFSM:
 
         # 1. Check Download Mode first (highest safety invariant)
         if RE_DL.search(clean):
-            self.state = "DOWNLOAD_MODE"
-            self._emit("download_mode", note=clean[:80])
+            if self.state == "VERIFYING":
+                self._emit("wdt_rescue_failed", note="Board restarted into download mode")
+            if self.state != "DOWNLOAD_MODE":
+                self.state = "DOWNLOAD_MODE"
+                self._emit("download_mode", note=clean[:80])
             return None
 
         # 2. Extract metadata (firmware version, ELF hash, uptime_ms)
@@ -297,10 +301,12 @@ class WdtRescueFSM:
         # 3. Check Boot Banner
         if RE_BOOT.search(clean):
             if self.state == "VERIFYING":
-                self.state = "COOLDOWN"
-                self.cooldown_until = now + 300.0
-                self.boot_grace_until = now + 90.0
-                self._emit("wdt_rescue_ok", note="Verified clean reboot banner")
+                # The ROM prints its name before it says which way it boots.
+                if RE_RUNNING.search(clean):
+                    self.state = "COOLDOWN"
+                    self.cooldown_until = now + 300.0
+                    self.boot_grace_until = now + 90.0
+                    self._emit("wdt_rescue_ok", note="Verified clean reboot banner")
                 return None
             self.boot_grace_until = now + 90.0
             if self.state not in ("LOCKED_OUT", "DOWNLOAD_MODE"):
@@ -308,8 +314,8 @@ class WdtRescueFSM:
             self._emit("boot_banner", note=clean[:80])
             return None
 
-        # 4. If in VERIFYING, check if uptime_ms < 30000 confirms reboot
-        if self.state == "VERIFYING" and self.last_uptime_ms is not None and self.last_uptime_ms < 30000:
+        # 4. If in VERIFYING, a line from this run with uptime_ms < 30000 confirms reboot
+        if self.state == "VERIFYING" and m_up and self.last_uptime_ms is not None and self.last_uptime_ms < 30000:
             self.state = "COOLDOWN"
             self.cooldown_until = now + 300.0
             self.boot_grace_until = now + 90.0
