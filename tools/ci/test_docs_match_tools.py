@@ -149,14 +149,13 @@ class DocsMatchTools(unittest.TestCase):
 
     def test_benchmark_figures(self):
         avatar = report("avatar-perf")["2. Procedural Mochi-21 (Code)"]["summary"]
-        soul, hud = report("mochi-soul-engine")["metrics"], report("proactive-bridge")
-        reflex, studio = report("reflex-60fps"), report("live-companion-app")["ac01_unified_pipeline"]
-        idle = "0.76"  # median of benchmark-mochi-soul-engine-idle-runs.json, always named as such
+        hud, reflex, studio = report("proactive-bridge"), report("reflex-60fps"), report("live-companion-app")["ac01_unified_pipeline"]
+        idle = report("mochi-soul-engine-idle-runs")["summary"]  # the medians every headline uses
         for pattern, *allowed in (
             (r"([\d.]+)[ _][uµ]s/frame", f"{reflex['us_per_60hz_step']:.2f}", f"{avatar['avg_host_decode_us']:.1f}"),
-            (r"([\d.]+)[ _][uµ]s/tick", f"{soul['us_per_math_tick']:.2f}", idle),
-            (r"\(`([\d,]+) ticks/s`\)", f"{soul['ticks_per_sec']:,.0f}"),
-            (r"`([\d.]+ .?s)` SQLite WAL write", f"{soul['us_per_sqlite_write']:.2f} µs"),
+            (r"([\d.]+)[ _][uµ]s/tick", f"{idle['us_per_math_tick_all_runs']['median']:.2f}"),
+            (r"\(`([\d,]+) ticks/s`\)", f"{idle['ticks_per_sec_all_runs_median']:,.0f}"),
+            (r"([\d.]+) [uµ]s(?:/tx|` SQLite)", f"{idle['us_per_sqlite_write_all_runs']['median']:.1f}"),
             (r"([\d.]+) ms/card", f"{hud['hud_render_ms']:.2f}"),
             (r"HUD[^\n]{0,60}?`([\d,]+) B`|PNG \(`([\d,]+) B`\)", ("", f"{hud['hud_png_bytes']:,}"), (f"{hud['hud_png_bytes']:,}", "")),
             (r"([\d.]+) µs/packet", f"{hud['validation_us_per_packet']:.2f}"),
@@ -166,6 +165,8 @@ class DocsMatchTools(unittest.TestCase):
             self.assert_figures((*DOCS, "docs/ART-DIRECTION.md"), pattern, *allowed)
 
     def test_names_come_from_the_code(self):
+        commands = re.findall(r'add_parser\(\s*"([a-z-]+)"', (ROOT / "tools/robotctl.py").read_text(encoding="utf-8"))
+        self.assert_figures(LIVING, r"python3 tools/robotctl\.py ([a-z][a-z-]+)", *commands, at_least=4)
         self.assert_figures(LIVING, r"ota_0`(?:(?!ota_1)[^\n])*?`?\*{0,2}v(\d+\.\d+\.\d+)", "2.4.2", at_least=4)
         help_text = (ROOT / "tools/cook-procedural-avatar.py").read_text(encoding="utf-8")
         for number, name in engine.STAGE_NAMES.items():

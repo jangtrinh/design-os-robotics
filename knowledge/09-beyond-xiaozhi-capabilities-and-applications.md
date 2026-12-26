@@ -143,9 +143,9 @@ flowchart LR
 Firmware `ota_1` (`v2.5.3`) không hardcode URL WebSocket của máy chủ AI trong binary mã máy; thay vào đó, trong hàm `InitializeProtocol` (`0x4202bed4`), nó đọc chuỗi ký tự từ namespace **`websocket`**, khóa **`url`** trong phân vùng NVS (`0x9000`).
 Mặc định giá trị này là: `wss://api.tenclass.net/xiaozhi/v1/`.
 
-Chỉ cần dùng công cụ [`tools/robotctl.py`](../tools/robotctl.py) sửa khóa này thành địa chỉ máy Mac trong mạng LAN:
-```bash
-python3 tools/robotctl.py set-tuning websocket url "ws://192.0.2.2:8765/xiaozhi/v1/"
+Chỉ cần ghi vào khóa này địa chỉ máy Mac trong mạng LAN. [`tools/robotctl.py`](../tools/robotctl.py) chưa có lệnh ghi khóa đó (dự kiến). Giá trị cần ghi:
+```text
+ws://192.0.2.2:8765/xiaozhi/v1/
 ```
 Khi robot khởi động lại, nó sẽ kết nối thẳng vào WebSocket Gateway cục bộ đang chạy trên máy Mac của bạn.
 
@@ -526,10 +526,7 @@ gantt
 2. **Các bước Thực hiện**:
    - Bước 1: Viết script máy chủ WebSocket cục bộ (dự kiến, chưa có trong repo; ~150 dòng Python) hỗ trợ giao thức JSON `hello`/`listen`/`stt`/`llm`/`tts`.
    - Bước 2: Tích hợp thư viện giải mã Opus (`opuslib` hoặc `pyogg`) và kết nối với `mlx-whisper` + `Ollama` + `Kokoro-TTS`.
-   - Bước 3: Cắm cáp USB vào robot, chạy lệnh:
-     ```bash
-     python3 tools/robotctl.py set-tuning websocket url "ws://192.0.2.2:8765/xiaozhi/v1/"
-     ```
+   - Bước 3: Cắm cáp USB vào robot, ghi `ws://192.0.2.2:8765/xiaozhi/v1/` vào khóa `url` của namespace `websocket` (dự kiến, `robotctl.py` chưa có lệnh này).
    - Bước 4: Khởi động lại robot. Giờ đây robot nói chuyện với máy Mac của bạn với tốc độ phản hồi cực nhanh, bảo mật tuyệt đối, không tốn phí API.
 
 ---

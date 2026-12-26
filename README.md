@@ -253,12 +253,12 @@ Photos of the physical RB5320XZ78AI build, taken by the repository owner. The ne
 
 ## Architecture & host benchmarks
 
-All numbers below are **single-run host measurements** produced on Apple Silicon (Python 3.11) by the benchmark scripts in `tools/` and stored in [`plans/reports/`](plans/reports/). Re-run any benchmark locally with the commands shown.
+Unless a row says otherwise, the numbers below are **single-run host measurements** produced on Apple Silicon (Python 3.11) by the benchmark scripts in `tools/` and stored in [`plans/reports/`](plans/reports/). Re-run any benchmark locally with the commands shown.
 
 | Subsystem | Script | Headline metric (single-run host) | Report JSON |
 | :--- | :--- | :--- | :--- |
 | **Canonical Mochi-21 Avatar Pack** | `python3 tools/benchmark-avatar-perf.py` | **`217.67 KB`** (`222,892 B`) for 21 GIFs (`-91.3%` vs `2,560.27 KB`); `103.1 µs/frame` host LZW decode | [`benchmark-avatar-perf.json`](plans/reports/benchmark-avatar-perf.json) |
-| **4D Homeostasis & EVO-01..03 Soul** | `python3 tools/mochi-soul-engine/engine.py benchmark` | **`0.61 µs/tick`** (`1,632,409 ticks/s`); `3.03 µs` SQLite WAL write; `0` quiet-hour violations in a simulated day | [`benchmark-mochi-soul-engine.json`](plans/reports/benchmark-mochi-soul-engine.json) |
+| **4D Homeostasis & EVO-01..03 Soul** | `python3 tools/mochi-soul-engine/engine.py benchmark` | **`~0.76 µs/tick`** (`1,311,410 ticks/s`) and `~4.0 µs` SQLite WAL write, medians of 12 idle runs on a Linux VM; `0` quiet-hour violations in a simulated day | [`benchmark-mochi-soul-engine-idle-runs.json`](plans/reports/benchmark-mochi-soul-engine-idle-runs.json), [`benchmark-mochi-soul-engine.json`](plans/reports/benchmark-mochi-soul-engine.json) |
 | **Proactive `ota_1` Bridge & HUD** | `python3 tools/mochi-soul-engine/bridge.py benchmark` | **`2.11 ms/card`** for `240×320` PNG (`5,110 B`); `1.00 µs/packet` schema guard (`9/9` malformed rejected) | [`benchmark-proactive-bridge.json`](plans/reports/benchmark-proactive-bridge.json) |
 | **60fps 12-DOF Spring & Lip-Sync** | `python3 tools/mochi-soul-engine/reflex_60fps.py` | **`2.52 µs/frame`** 12-DOF step; `420/420` emotion pairs settle in `8.0 frames` (`133.3 ms`); lip-sync $r = 0.9592$ | [`benchmark-reflex-60fps.json`](plans/reports/benchmark-reflex-60fps.json) |
 | **Live Studio & Local `/ota` Hub** | `python3 tools/mochi-soul-engine/app.py --benchmark` | **`190.13 µs/event`** (`5,260 events/s`) end-to-end pipeline; `20/20` JSON-RPC 2.0 MCP tools valid | [`benchmark-live-companion-app.json`](plans/reports/benchmark-live-companion-app.json) |
