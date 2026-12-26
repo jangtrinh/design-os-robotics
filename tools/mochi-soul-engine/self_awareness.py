@@ -65,6 +65,7 @@ def parse_client_json(raw: bytes) -> Any:
     json.dumps(value, ensure_ascii=False).encode("utf-8")
     return value
 
+
 STAGE_THRESHOLDS_XP = {
     1: (0, 80, "Stage 2: Curious Mochi (cần >= 80 XP)"),
     2: (80, 250, "Stage 3: Companion Mochi (cần >= 250 XP & Bond >= 65%)"),
@@ -944,7 +945,8 @@ class XiaozhiMcpPipeBridge:
                     with self.lock:
                         self.requests_served += 1
                         if inner.get("method") == "tools/call" and "error" not in rpc_resp:
-                            self.last_tool_called = (inner.get("params") or {}).get("name")
+                            if not rpc_resp["result"].get("isError"):
+                                self.last_tool_called = inner["params"]["name"]
                     if inner.get("id") is not None:
                         out_obj = (
                             {"type": "mcp", "payload": rpc_resp}

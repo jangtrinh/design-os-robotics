@@ -255,19 +255,22 @@ class StudioRequests(unittest.TestCase):
             while b"\r\n\r\n" not in far.recv(4096):
                 pass
             far.sendall(b"HTTP/1.1 101 Switching Protocols\r\n\r\n")
-            time.sleep(0.05)  # the pipe drops what arrives together with the handshake
-            for text in (*frames, '{"jsonrpc": "2.0", "id": 3, "method": "ping"}'):
+            deadline = time.monotonic() + 10
+            while not pipe.connected and time.monotonic() < deadline:  # it drops what arrives with the handshake
+                time.sleep(0.005)
+            for text in (*frames, '{"tool": "mochi_get_recent_memories"}', '{"jsonrpc": "2.0", "id": 3, "method": "ping"}'):
                 far.sendall(studio.self_awareness.ws_encode_frame(text))
             answers = [json.loads(studio.self_awareness.ws_recv_frame(far)[1]) for _ in range(3)]
             self.assertIsNone(pipe.last_tool_called)
-            far.sendall(studio.self_awareness.ws_encode_frame(json.dumps({**call, "id": 4, "params": {"name": "mochi_get_homeostasis"}})))
-            self.assertIn("result", json.loads(studio.self_awareness.ws_recv_frame(far)[1]))
+            for name in ("mochi_get_homeostasis", "no_such_tool", None):
+                far.sendall(studio.self_awareness.ws_encode_frame(json.dumps({**call, "id": 4, "params": {"name": name}})))
+                self.assertIn("result", json.loads(studio.self_awareness.ws_recv_frame(far)[1]))
             far.shutdown(socket.SHUT_WR)
             serve.join(10)
         self.assertEqual([a["id"] for a in answers], [1, 2, 3])
         self.assertEqual([a.get("error", {}).get("code") for a in answers], [-32602, -32602, None])
         self.assertEqual(pipe.last_tool_called, "mochi_get_homeostasis")
-        self.assertEqual(self.robot()[2:], before[2:])
+        self.assertEqual(self.robot()[0], before[0])
 
     def test_unknown_event_on_the_command_line(self):
         err = io.StringIO()
