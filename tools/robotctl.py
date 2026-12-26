@@ -233,17 +233,33 @@ def require_nvs_dump(path: Path) -> None:
     sys.exit(2)
 
 
+SECRET_KEY = re.compile(r"pass|pwd|pswd|psk|pmk|token|secret|api_?key", re.IGNORECASE)
+SECRET_URL = re.compile(r"://[^/\s]*@|[?&][^=&]*(?:pass|token|secret|key|sig)[^=&]*=", re.IGNORECASE)
+
+
+def is_secret(key: str, value) -> bool:
+    """Text only: numeric settings such as pypass_device are switches, not passwords."""
+    return isinstance(value, str) and value != "" and bool(SECRET_KEY.search(key) or SECRET_URL.search(value))
+
+
 def cmd_status(args: argparse.Namespace) -> None:
     nvs_path = Path(args.nvs)
     require_nvs_dump(nvs_path)
     parsed = parse_nvs(nvs_path.read_bytes())
     print(f"=== NVS Configuration ({nvs_path.name}) ===")
+    hidden = 0
     for ns, items in parsed.items():
         if not items:
             continue
         print(f"\n[{ns}]")
         for k, meta in items.items():
-            print(f"  {k:18s} = {repr(meta['value']):38s} (page={meta['page']}, slot={meta['slot']}, type={meta['type']})")
+            shown = repr(meta["value"])
+            if not args.show_secrets and is_secret(k, meta["value"]):
+                shown = "<hidden>"
+                hidden += 1
+            print(f"  {k:18s} = {shown:38s} (page={meta['page']}, slot={meta['slot']}, type={meta['type']})")
+    if hidden:
+        print(f"\n{hidden} passwords and tokens are hidden. Add --show-secrets to print them.")
 
 
 def fail(message: str) -> None:
@@ -717,6 +733,7 @@ def main() -> None:
 
     p_stat = sub.add_parser("status", help="Decode and display all active NVS settings")
     p_stat.add_argument("--nvs", default=str(DEFAULT_NVS if DEFAULT_NVS.exists() else ORIG_NVS))
+    p_stat.add_argument("--show-secrets", action="store_true", help="Print passwords and tokens instead of <hidden>")
     p_stat.set_defaults(func=cmd_status)
 
     p_opt = sub.add_parser("optimize", help="Build & optionally flash optimized NVS image")

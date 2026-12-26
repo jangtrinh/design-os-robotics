@@ -229,6 +229,54 @@ class EditTest(OptimizeCase):
         self.assertEqual((code, self.base.read_bytes() == image), (2, True), printed)
 
 
+class StatusTest(OptimizeCase):
+    SECRETS = {
+        "wifi": {"password": "wifi-pass-example", "password1": "wifi-second-example"},
+        "mqtt": {"password": "mqtt-pass-example"},
+        "display": {"token": "ws-token-example", "api_key": "key-example", "hub_url": "wss://hub.example/mcp?token=url-token-example",
+                    "feed_url": "https://bot:url-pass-example@feed.example/x"},
+    }
+
+    def status(self, *extra: str) -> str:
+        slots = pad(namespaces(NS), 20, NS["lcd_cfg"], "a") + text(NS["wifi"], "ssid", "HomeNet")
+        for ns, items in self.SECRETS.items():
+            for key, val in items.items():
+                slots += text(NS[ns], key, val)
+        slots += text(NS["mqtt"], "token", "") + text(NS["mqtt"], "endpoint", "broker.example")
+        slots += u8(NS["wifi"], "pypass_device", 1) + text(NS["display"], "ota_url", "https://ota.example/x?v=2")
+        self.base.write_bytes(page(ACTIVE, 0, slots) + BLANK_PAGE * 3)
+        out = io.StringIO()
+        with mock.patch.object(sys, "argv", ["robotctl.py", "status", "--nvs", str(self.base), *extra]), \
+             contextlib.redirect_stdout(out):
+            robotctl.main()
+        return out.getvalue()
+
+    def test_passwords_and_tokens_are_hidden(self) -> None:
+        shown = self.status()
+        for items in self.SECRETS.values():
+            for key, val in items.items():
+                with self.subTest(key=key):
+                    self.assertIn(key, shown)
+                    self.assertFalse(val in shown, "the value is on screen")
+        self.assertIn("--show-secrets", shown)
+
+    def test_other_settings_stay_readable(self) -> None:
+        lines = {ln.split()[0]: ln for ln in self.status().splitlines() if ln.startswith("  ")}
+        for key, val in (("ssid", "'HomeNet'"), ("endpoint", "'broker.example'"), ("pypass_device", "= 1 "),
+                         ("ota_url", "'https://ota.example/x?v=2'")):
+            with self.subTest(key=key):
+                self.assertIn(val, lines[key])
+
+    def test_an_empty_secret_shows_as_empty(self) -> None:
+        self.assertIn("token              = ''", self.status())
+
+    def test_show_secrets_prints_them(self) -> None:
+        shown = self.status("--show-secrets")
+        for items in self.SECRETS.values():
+            for val in items.values():
+                self.assertTrue(val in shown)
+
+
 class WriteGateTest(OptimizeCase):
     def setUp(self) -> None:
         super().setUp()
