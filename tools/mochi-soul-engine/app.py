@@ -628,7 +628,7 @@ class MochiCompanionApp:
                 "lan_reachable": False,
                 "lan_ip": "Wi-Fi LAN",
                 "lan_rtt_ms": None,
-                "nvs_checks_passed": 4,
+                "nvs_checks_passed": 0,
                 "nvs_checks_total": 4,
             }
         self.hardware_cache = summary
@@ -844,13 +844,21 @@ class MochiCompanionRequestHandler(http.server.BaseHTTPRequestHandler):
         """
         Localhost CSRF & DNS Rebinding Guard (verifies V-17):
           1. Content-Type must be application/json (-> 415)
-          2. Host header must be localhost / 127.0.0.1 (-> 403)
-          3. Origin header (if present) must be http://localhost or http://127.0.0.1 (-> 403)
+          2. The caller must be local (-> 403)
         """
         ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
         if ctype != "application/json":
             return 415, "Unsupported Media Type: Content-Type must be application/json"
+        return self._check_local_caller()
 
+    def _check_local_caller(self) -> Optional[tuple[int, str]]:
+        """
+        Applies to every request, WebSocket upgrades included (-> 403):
+          1. Host header must be localhost / 127.0.0.1; a port forwarder in front of the
+             studio has to send one of these
+          2. Origin header must be http://localhost or http://127.0.0.1 when present;
+             the robot and command-line clients do not send one
+        """
         host_hdr = (self.headers.get("Host") or "").strip().lower()
         host_only = host_hdr.split(":", 1)[0] if not host_hdr.startswith("[") else host_hdr
         if host_only not in ("localhost", "127.0.0.1", "[::1]"):
@@ -858,12 +866,12 @@ class MochiCompanionRequestHandler(http.server.BaseHTTPRequestHandler):
 
         origin_hdr = (self.headers.get("Origin") or "").strip().lower()
         if origin_hdr:
-            parsed = urllib.parse.urlparse(origin_hdr)
-            if parsed.scheme not in ("http", "https") or parsed.hostname not in (
-                "localhost",
-                "127.0.0.1",
-                "::1",
-            ):
+            try:
+                parsed = urllib.parse.urlparse(origin_hdr)
+                trusted = parsed.scheme in ("http", "https") and parsed.hostname in ("localhost", "127.0.0.1", "::1")
+            except ValueError:
+                trusted = False
+            if not trusted:
                 return 403, "Forbidden: untrusted Origin header"
 
         return None
@@ -982,6 +990,12 @@ class MochiCompanionRequestHandler(http.server.BaseHTTPRequestHandler):
                 app.ws_clients.discard(sock)
 
     def do_GET(self) -> None:
+        guard_err = self._check_local_caller()
+        if guard_err is not None:
+            status_code, msg = guard_err
+            self._send_json({"error": msg}, status=status_code)
+            return
+
         parsed_url = urllib.parse.urlparse(self.path)
         path = parsed_url.path
         qs = urllib.parse.parse_qs(parsed_url.query)

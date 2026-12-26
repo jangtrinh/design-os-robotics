@@ -32,10 +32,10 @@ Stock Xiaozhi `mmap_assets` packs ship 21 video-ripped GIFs (`2,560.27 KB`) or r
 | **Physical companion enclosure & dock** | Bare devkit stack or laser-cut acrylic sandwich with M2/M3 standoffs | None (software-only assets) | **`MC-RB5320-R03` 6-part zero-screw snap-hinge FDM unibody (`86.0 × 48.1 × 104.0 mm`)** — `11°` twin crown hook-hinges, `0.25 mm` elastic cantilever snaps, `132` parametric micro-apertures, `50 mm` open-floor 3× USB-C pass-through dock (`6/6` digital production gates `PASS`, [`spec`](hardware/mc-rb5320-r03/README.md)) |
 | **21 emotion animations** | 21 video-ripped GIFs (`2,560.27 KB` total) | Often 6 unique GIFs duplicated across 21 slots | **21 unique 100% authentic Mochi GIFs in `217.67 KB`** (`222,892` bytes, `-91.3%`) reconstructed from `108,522` SoA scanline spans ([report](plans/reports/benchmark-avatar-perf.json)) |
 | **Palette & LZW density** | Unconstrained 256-color palettes (`min_code_size = 8`) | Mixed resolutions (`128×128` to `320×240`) | **8-color `MOCHI_PALETTE_8` Global Color Table** (`LZW min_code_size = 3`, `4.03` RLE spans/scanline, `122.3×` vs raw RGB565) |
-| **Wake-word + 21 GIFs fit in `0xAA0000`** | WakeNet9 only (`1.07 MB` `srmodels.bin`) | Often overflows `5.25 MB` when paired with MultiNet | **Fits `ESP-SR MultiNet6` (`"Mochi / Hey Mochi / Hi Mochi"`, `3.67 MB`) + all 21 Mochi GIFs** inside `0xAA0000` with `+64.9 KB` headroom |
+| **Wake-word + 21 GIFs fit in `0xAA0000`** | WakeNet9 only (`1.07 MB` `srmodels.bin`) | Often overflows the partition when paired with MultiNet | **Fits `ESP-SR MultiNet6` (`"Mochi / Hey Mochi / Hi Mochi"`, `3.67 MB`) + all 21 Mochi GIFs** inside the 5,636,096-byte `0xAA0000` partition, with `80,338` bytes free |
 | **Idle behavior & self-evolution** | Waits for wake word; stateless | Static loops | **Host-side 4D homeostasis + `EVO-01..03` Self-Evolution** (Relative-Share Genome, Dual-Track Phenotype, SQLite WAL Dream Consolidation) |
 | **USB-JTAG serial health & WDT rescue** | Manual `esptool` / serial monitor resets board | None | **Single-owner passive `SerialSupervisor` (`DTR=False, RTS=False`) + 12-state Watchdog Auto-Rescue FSM** (`serial_supervisor.py`) |
-| **Local dev studio** | Cloud console only | None | **Local studio on `127.0.0.1:4390`** with 60fps authentic Mochi vector canvas, `/api/evolve`, `/api/dream`, `/api/wdt`, `/ota` bypass, and `/api/hud.png` |
+| **Local dev studio** | Cloud console only | None | **Local studio on `127.0.0.1:4390`** with 60fps authentic Mochi vector canvas, `/api/genome`, `/api/dream`, `/api/watchdog`, `/ota` bypass, and `/api/hud.png` |
 
 <p align="center">
   <img src="docs/assets/brand/size-comparison.svg" alt="217.67 KB vs 2,560.27 KB — 91.3% smaller across all 21 emotion GIFs" width="100%" />
@@ -147,17 +147,17 @@ Project Mochi-Soul evolves each robot's personality and visual expression over w
    - **Homeostatic Set-Point Plasticity**: The evolved genome shifts Mochi's biological physics (`energy_setpoint` $\in [65, 92]$, `hunger_drift_scale` $\in [0.70, 1.15]$, `bond_retention` $\in [0.85, 0.995]$, and adaptive quiet-hours shift).
 2. **`EVO-02` — Dual-Track Morphological Phenotype (`engine.py`, `cook-procedural-avatar.py`, `studio.html`)**:
    - **Track A (Live 60fps Studio / Canvas)**: Continuous morphological traits (`eye_scale` $\in [0.92, 1.12]$, `iris_Tint`, `blush_mode`, `crown_Sparkles`, `spring_omega0`, `spring_zeta`) modulate the 60fps vector canvas in real time.
-   - **Track B (On-Device `0xAA0000` Flash Pack)**: [`tools/cook-procedural-avatar.py`](tools/cook-procedural-avatar.py) accepts `--stage`, `--curiosity`, `--affection`, `--playfulness`, `--resilience`, and `--srmodels` and enforces a **5-step Flash Budget Degradation Ladder** (`step 0`: full phenotype accents + sparkles -> `step 4`: canonical 21-GIF base pack) so the packed `.bin` never exceeds the `0xAA0000` partition limit (`5,619,712` bytes).
+   - **Track B (On-Device `0xAA0000` Flash Pack)**: [`tools/cook-procedural-avatar.py`](tools/cook-procedural-avatar.py) accepts `--stage`, `--genome-json` (the five genes above) and `--srmodels-bin` and enforces a **5-step Flash Budget Degradation Ladder** (`step 0`: full phenotype accents + sparkles -> `step 4`: canonical 21-GIF base pack) so the packed `.bin` never exceeds `5,619,712` bytes (the `0xAA0000` partition less a 16 KB reserve).
 3. **`EVO-03` & `EVO-03b` — Idempotent SQLite WAL Dream Consolidation & 12-State Watchdog Auto-Rescue FSM (`engine.py`, `serial_supervisor.py`)**:
    - **Dream Consolidation (`dream_journal`)**: Once per quiet-hours window (`date_key`, `UNIQUE` index with `BEGIN IMMEDIATE` transaction lock), Mochi replays the past 24 hours of episodic memories, evolves its genome (`delta_json`), and composes a bilingual morning reflection delivered on the first wake event after `07:30`.
-   - **Single-Owner USB-JTAG `SerialSupervisor` (`serial_supervisor.py`)**: Holds exclusive non-resetting ownership (`DTR=False, RTS=False`) of `/dev/cu.usbmodem*`, parses boot/panic/watchdog signatures (`Task watchdog got triggered`, `Guru Meditation Error`), and executes a **12-state Watchdog Auto-Rescue FSM** (`DISCONNECTED -> PASSIVE_OBSERVE -> HEALTHY -> WDT_SUSPECT -> WDT_CONFIRMED -> COOLDOWN_CHECK -> PRE_RESCUE_QUIESCE -> USB_JTAG_PULSE_RESET -> BOOT_WAIT -> POST_BOOT_VERIFY -> RECOVERED / CIRCUIT_OPEN`) with a circuit breaker (`max 2` resets per `15 min`).
+   - **Single-Owner USB-JTAG `SerialSupervisor` (`serial_supervisor.py`)**: Holds exclusive non-resetting ownership (`DTR=False, RTS=False`) of `/dev/cu.usbmodem*`, parses boot/panic/watchdog signatures (`Task watchdog got triggered`, `Guru Meditation Error`), and executes a **12-state Watchdog Auto-Rescue FSM** (`DISCONNECTED`, `MONITORING`, `SUSPECT`, `CAPTURE`, `CONFIRMED`, `PULSING`, `VERIFYING`, `BOOT_GRACE`, `COOLDOWN`, `LOCKED_OUT`, `YIELDED`, `DOWNLOAD_MODE`) with a circuit breaker (at most `3` resets in a rolling hour). By default it only watches and resets when you ask (`POST /api/watchdog/rescue`); automatic resets need `--wdt-rescue auto`.
 
 ---
 
 ## Quick start
 
 ```bash
-git clone https://github.com/morluto/design-os-robotics.git
+git clone https://github.com/jangtrinh/design-os-robotics.git
 cd design-os-robotics
 python3 -m pip install pillow pyserial
 ```
@@ -168,17 +168,19 @@ python3 -m pip install pillow pyserial
 # Inspect the 108,522 canonical Mochi scanline spans across all 21 emotions:
 python3 tools/mochi_canonical_vectors.py
 
-# Generate all 21 GIFs into themes/procedural-mochi/ (and repack 0xAA0000 if a base .bin is present):
+# Generate all 21 GIFs into themes/procedural-mochi/ and repack 0xAA0000 (needs your own assets dump, see "Flashing and NVS backup"):
 python3 tools/cook-procedural-avatar.py
 
-# Optional: Bake EVO-02 Stage 4 (Mochi-Ascendant) phenotype traits + "Mochi / Hey Mochi / Hi Mochi" MultiNet6 wake word:
-python3 tools/cook-procedural-avatar.py --stage 4 --curiosity 0.85 --affection 0.90 --playfulness 0.80 \
-  --srmodels firmware/srmodels/srmodels_mn6_en.bin
+# Optional: bake EVO-02 stage 4 phenotype traits and a MultiNet6 wake-word model you supply:
+python3 tools/cook-procedural-avatar.py --stage 4 \
+  --genome-json '{"curiosity": 0.85, "affection": 0.90, "playfulness": 0.80}' \
+  --srmodels-bin path/to/srmodels_mn6_en.bin
 ```
 
-If `profiles/esp32-s3-1.54-ipex-v2.5-otto/08-assets-0xAA0000.bin` is present locally, the script also writes a ready-to-flash `themes/procedural-mochi-fullvien-240x320.bin` image (`checksum = 0xda16` when paired with `srmodels_mn6_en.bin`, leaving `+64.9 KB` safety headroom in `0xAA0000`) and prints the exact `esptool` command:
+With your dump in `profiles/example-esp32s3-n16r8/partitions/08-assets-0xAA0000.bin` the script writes `themes/procedural-mochi-fullvien-240x320.bin` and prints its size and checksum. Check that file, then flash it:
 
 ```bash
+python3 tools/mmap_assets.py themes/procedural-mochi-fullvien-240x320.bin && \
 python3 -m esptool --chip esp32s3 -p /dev/cu.usbmodem<port> -b 921600 \
   write_flash 0xAA0000 themes/procedural-mochi-fullvien-240x320.bin
 ```
@@ -189,7 +191,7 @@ python3 -m esptool --chip esp32s3 -p /dev/cu.usbmodem<port> -b 921600 \
 python3 tools/mochi-soul-engine/app.py --port 4390 --wdt-rescue auto
 ```
 
-Open `http://127.0.0.1:4390` to inspect the 60fps authentic Mochi vector canvas (`GET /api/mochi-vectors`), scrub HC-SR04 distance and 16 kHz audio RMS, trigger workspace symbiosis care events (`git_commit`, `test_pass`, `build_fail`, `pomodoro_break`), evolve the `EVO-01` genome (`POST /api/evolve`), trigger `EVO-03` dream consolidation (`POST /api/dream`), inspect the `EVO-03b` USB-JTAG Watchdog Auto-Rescue FSM (`GET /api/wdt`), or fetch the `240×320` Tamagotchi HUD card at `http://127.0.0.1:4390/api/hud.png`.
+Open `http://127.0.0.1:4390` to inspect the 60fps authentic Mochi vector canvas (`GET /api/mochi-vectors`), scrub HC-SR04 distance and 16 kHz audio RMS, trigger workspace symbiosis care events (`git_commit`, `test_pass`, `test_fail`, `pomodoro_complete`), read the `EVO-01` genome (`GET /api/genome`), trigger `EVO-03` dream consolidation (`POST /api/dream`), inspect the `EVO-03b` USB-JTAG Watchdog Auto-Rescue FSM (`GET /api/watchdog`), or fetch the `240×320` Tamagotchi HUD card at `http://127.0.0.1:4390/api/hud.png`.
 
 <p align="center">
   <img src="docs/assets/mochi/mochi_companion_studio_1280.png" alt="Mochi-Soul Live Companion Studio on port 4390" width="100%" />
@@ -198,10 +200,11 @@ Open `http://127.0.0.1:4390` to inspect the 60fps authentic Mochi vector canvas 
 ### 3. Probe robot health without resetting the board
 
 ```bash
-python3 tools/robotctl.py health --watch 2.0 --wdt-rescue notify
+python3 tools/robotctl.py health          # one report
+python3 tools/robotctl.py health --watch  # refreshes until Ctrl-C
 ```
 
-Opens the USB-JTAG serial port with `dtr=False` and `rts=False` so the ESP32-S3 never resets, checks ICMP reachability on LAN, and monitors for watchdog stalls. `health` exits 0 with or without a board connected.
+Opens the USB-JTAG serial port with `dtr=False` and `rts=False` so the ESP32-S3 never resets, and checks ICMP reachability on LAN. `health` exits 0 with or without a board connected. Watchdog monitoring runs in the studio (step 2).
 
 ### Flashing and NVS backup
 
@@ -210,7 +213,7 @@ Opens the USB-JTAG serial port with `dtr=False` and `rts=False` so the ESP32-S3 
 The avatar build and the flash step read your own device dumps. Dumps and built `.bin` files are gitignored and are not in the repository:
 
 - `python3 tools/cook-procedural-avatar.py` needs your dump of the assets partition at `profiles/example-esp32s3-n16r8/partitions/08-assets-0xAA0000.bin` (or pass `--base-bin`). Without it the script prints an error and exits with status 2. It builds `themes/procedural-mochi-fullvien-240x320.bin` locally; that file is not tracked. The finished GIFs are already committed in `themes/procedural-mochi/`.
-- `robotctl.py status`, `optimize` and `optimize --flash` read your own dump of the NVS partition at `profiles/example-esp32s3-n16r8/partitions/03-nvs-0x009000.bin` (`--nvs` for `status`, `--base-nvs` for `optimize`). Without it they print how to read the partition from your board and exit with status 2. `--flash` then writes only NVS at `0x9000`, through `uvx esptool`, so it needs [uv](https://docs.astral.sh/uv/).
+- `robotctl.py status`, `optimize` and `optimize --flash` read your own dump of the NVS partition at `profiles/example-esp32s3-n16r8/partitions/03-nvs-0x009000.bin` (`--nvs` for `status`, `--base-nvs` for `optimize`). Without it they print how to read the partition from your board and exit with status 2. `--flash` then writes only NVS at `0x9000`, through `uvx esptool`, so it needs [uv](https://docs.astral.sh/uv/). It asks you to type `yes` first (`--yes` from a script) and stops when no board or more than one matches `--port`.
 
 ![Terminal health dashboard: four layers, no reset](./docs/assets/brand/health-dashboard.png)
 
@@ -243,8 +246,8 @@ Photos of the physical RB5320XZ78AI build, taken by the repository owner. The ne
 
 1. **Layer 1, physical and LAN.** USB-JTAG is opened with `~HUPCL` so DTR is never dropped. The tool resolves the device in the ARP table by its MAC and measures ping latency.
 2. **Layer 2, cloud AI and weather.** TLS reachability to the voice server and Open-Meteo.
-3. **Layer 3, NVS and assets.** NVS CRC32 plus the asset-partition checksum (`0x5867` / `0xda16`).
-4. **Layer 4, UART telemetry & WDT Rescue (`EVO-03b`).** Passive 115200 baud logs for uptime, app state (`idle` / `listening` / `speaking`), WARN/ERROR counters, and 12-state Watchdog Auto-Rescue FSM.
+3. **Layer 3, NVS and assets.** NVS CRC32 plus the asset pack's own checksum.
+4. **Layer 4, UART telemetry.** Passive 115200 baud logs for uptime, app state (`idle` / `listening` / `speaking`) and WARN/ERROR counters.
 
 ---
 
@@ -273,7 +276,7 @@ All numbers below are **single-run host measurements** produced on Apple Silicon
 | **SoC & Memory** | `ESP32-S3` (`QFN56`, dual-core Xtensa LX7 @ `240 MHz`) | `16 MB` Quad SPI Flash (`0x000000..0xFFFFFF`), `8 MB` Octal PSRAM |
 | **Display** | `1.54"` IPS LCD (`ST7789`, `240×320` portrait) | Top `40 px` status bar + `240×240` full-bleed Mochi face viewport |
 | **Locomotion & Sensors** | 6× SG90 servo channels (`LF, RF, LH, RH, LW, RW`) + `HC-SR04` (`GPIO 11/12`) | Driven by `ota_1` (`0x560000`, `xingzhi-cube-1.54tft-wifi v2.5.3`) |
-| **Assets Partition** | `mmap_assets` at flash offset `0xAA0000` (`5.25 MB` / `5.36 MB` slot) | 12-byte header + 44-byte file entries + `ZZ`-prefixed payloads (`srmodels.bin` / `srmodels_mn6_en.bin`, font, `index.json`, 21 `emoji_*.gif`) |
+| **Assets Partition** | `mmap_assets` at flash offset `0xAA0000` (`0x560000` = 5,636,096 bytes, 5.375 MiB) | 12-byte header + 44-byte file entries + `ZZ`-prefixed payloads (`srmodels.bin` / `srmodels_mn6_en.bin`, font, `index.json`, 21 `emoji_*.gif`) |
 
 > **Never boot `ota_0` (`0x020000`).** On `RoBot.5320`, slot `ota_0` holds an older `v2.2.2` 4-servo build that lacks the 6-servo quadruped mixer and `HC-SR04` ultrasonic driver. Keep `otadata` (`0x00d000`) pointed at **`ota_1` (`0x560000`)**.
 
@@ -284,22 +287,23 @@ All numbers below are **single-run host measurements** produced on Apple Silicon
 | Path | Purpose |
 | :--- | :--- |
 | [`tools/mochi_canonical_vectors.py`](tools/mochi_canonical_vectors.py) | Decode and inspect the `108,522` Structure-of-Arrays (SoA) horizontal scanline spans `(y, x0, w, color)` across all 210 canonical Mochi frames (`240×147` in `MOCHI_PALETTE_8`). |
-| [`tools/cook-procedural-avatar.py`](tools/cook-procedural-avatar.py) | Render all 21 `240×240` 8-color Mochi GIFs (`217.67 KB`), apply optional `EVO-02` phenotype traits (`--stage`, `--curiosity`, `--affection`, `--playfulness`, `--resilience`), and repack `08-assets-0xAA0000.bin` (with optional `--srmodels` `ESP-SR MultiNet6` wake-word replacement). |
+| [`tools/cook-procedural-avatar.py`](tools/cook-procedural-avatar.py) | Render all 21 `240×240` 8-color Mochi GIFs (`217.67 KB`), apply optional `EVO-02` phenotype traits (`--stage`, `--genome-json`), and repack `08-assets-0xAA0000.bin` (with optional `--srmodels-bin` `ESP-SR MultiNet6` wake-word replacement). |
 | [`tools/benchmark-avatar-perf.py`](tools/benchmark-avatar-perf.py) | Measure LZW compression ratios, horizontal RLE span density, dirty-pixel ratios, and host decode times across all 21 GIFs. |
-| [`tools/robotctl.py`](tools/robotctl.py) | Unified CLI (`health`, `preview`, `verify`) for non-intrusive (`DTR=False, RTS=False`) USB-JTAG + LAN health diagnostics with `--wdt-rescue {off,notify,auto}` and side-by-side HTML avatar preview. |
+| [`tools/robotctl.py`](tools/robotctl.py) | Unified CLI: `health` and `dashboard` for non-intrusive (`DTR=False, RTS=False`) USB-JTAG + LAN diagnostics, `status` to decode an NVS dump, `optimize` to build and optionally flash an NVS image. |
+| [`tools/mmap_assets.py`](tools/mmap_assets.py) | Check an `esp_mmap_assets` pack before flashing: checksum, file table, `index.json`, wake-word model and partition size. Reads only; exits 1 on a damaged or oversized pack. |
 | [`tools/cook-assets-and-nvs.py`](tools/cook-assets-and-nvs.py) | Inspect and repack `esp_mmap_assets` (`0xAA0000`) and NVS (`0x9000`) partitions. |
 | [`tools/xtensa-disasm.py`](tools/xtensa-disasm.py) | Disassemble Xtensa LX7 instruction windows from `ota_1` (`0x560000`) firmware binaries. |
-| [`tools/mochi-soul-engine/engine.py`](tools/mochi-soul-engine/engine.py) | 4D homeostasis state machine (`Energy`, `Hunger`, `Bond`, `Mood`), `EVO-01` Relative-Share Personality Genome, `EVO-02` Dual-Track Phenotype, `EVO-03` SQLite WAL Dream Consolidation, and 5 growth stages. |
+| [`tools/mochi-soul-engine/engine.py`](tools/mochi-soul-engine/engine.py) | 4D homeostasis state machine (`Energy`, `Hunger`, `Bond`, `Mood`), `EVO-01` Relative-Share Personality Genome, `EVO-02` Dual-Track Phenotype, `EVO-03` SQLite WAL Dream Consolidation, and 4 growth stages. |
 | [`tools/mochi-soul-engine/bridge.py`](tools/mochi-soul-engine/bridge.py) | `Application::OnIncomingJson` (`0x4202c0c8`) packet builder/validator and `240×320` Tamagotchi HUD PNG renderer (`12-color` canonical Mochi palette). |
 | [`tools/mochi-soul-engine/reflex_60fps.py`](tools/mochi-soul-engine/reflex_60fps.py) | 60 Hz 12-DOF exact ZOH spring-damper solver, 16 kHz PCM RMS lip-sync envelope tracker, HC-SR04 reflex mapper, and C++17 header generator (`mochi_face_60fps.hpp`). |
-| [`tools/mochi-soul-engine/serial_supervisor.py`](tools/mochi-soul-engine/serial_supervisor.py) | Single-owner passive USB-JTAG supervisor (`DTR=False, RTS=False`) and 12-state Watchdog Auto-Rescue FSM (`EVO-03b`) with a 2-reset/15-min circuit breaker. |
-| [`tools/mochi-soul-engine/app.py`](tools/mochi-soul-engine/app.py) | Unified local HTTP server (`127.0.0.1:4390`) serving [`studio.html`](tools/mochi-soul-engine/studio.html), `/api/mochi-vectors`, `/api/evolve`, `/api/dream`, `/api/wdt`, `/ota`, `/api/hud.png`, and `/api/state`. |
+| [`tools/mochi-soul-engine/serial_supervisor.py`](tools/mochi-soul-engine/serial_supervisor.py) | Single-owner passive USB-JTAG supervisor (`DTR=False, RTS=False`) and 12-state Watchdog Auto-Rescue FSM (`EVO-03b`) with a circuit breaker of 3 resets in a rolling hour. |
+| [`tools/mochi-soul-engine/app.py`](tools/mochi-soul-engine/app.py) | Unified local HTTP server (`127.0.0.1:4390`) serving [`studio.html`](tools/mochi-soul-engine/studio.html), `/api/mochi-vectors`, `/api/genome`, `/api/dream`, `/api/watchdog`, `/ota`, `/api/hud.png`, and `/api/state`. |
 
 ---
 
 ## Verification & CI gates
 
-Run the offline smoke suite (`16` functional checks across the avatar cooker, canonical vector table, `EVO-01..03` soul engine, proactive bridge, 60fps spring solver, serial supervisor, and studio server) and the repository acceptance gate:
+Run the offline smoke suite (every script under `tools/`, plus the unit tests in `tools/ci/`: avatar cooker, asset pack and NVS image checks, soul engine, bridge, spring solver, serial supervisor, studio server, and the commands in this README) and the repository acceptance gate:
 
 ```bash
 python3 tools/ci/smoke.py

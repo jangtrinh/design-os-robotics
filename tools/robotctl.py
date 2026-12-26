@@ -5,13 +5,14 @@
 robotctl.py — Complete CLI Mastery & Optimization Toolkit for RoBot.5320 (ESP32-S3 N16R8)
 Supports:
   - Inspecting & decoding all active NVS namespaces/keys (wifi, lcd_cfg, config, display, audio, mqtt, websocket)
-  - In-place & new-entry NVS patching with valid ESP-IDF CRC32 (set-wifi, set-tuning, enable-hud, etc.)
-  - Instant OTA slot switching (ota_0 <-> ota_1) via 0xD000 otadata
-  - Building full-bleed 240x320 esp_mmap_assets themes with crisp #FFFFFF HUD status bar
+  - Editing a copy of your NVS dump by setting name, with valid ESP-IDF CRC32 (`optimize`)
+  - Writing that image back to one board after a confirmation (`optimize --flash`)
 """
 import argparse
 import binascii
+import fcntl
 import glob
+import importlib.util
 import json
 import os
 import re
@@ -28,6 +29,9 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tools"))
+from mmap_assets import AssetPackError, check_pack  # noqa: E402
+
 PROFILE_DIR = ROOT / os.environ.get("ROBOT_PROFILE_DIR", "profiles/example-esp32s3-n16r8")
 DEFAULT_NVS = PROFILE_DIR / "nvs-hud-enabled.bin"
 ORIG_NVS = PROFILE_DIR / "partitions/03-nvs-0x009000.bin"
@@ -38,197 +42,176 @@ ROBOT_MAC_FRAG = ROBOT_MAC_FULL.replace(":0", ":")
 ROBOT_LAN_IP = os.environ.get("ROBOT_IP", "")
 
 
+NVS_OFFSET = 0x9000
+NVS_PARTITION_BYTES = 0x4000  # otadata starts at 0xD000 (see CONTEXT.md)
+NVS_PAGE = 4096
+PAGE_UNINIT, PAGE_ACTIVE = 0xFFFFFFFF, 0xFFFFFFFE
+PAGE_FULL, PAGE_FREEING = 0xFFFFFFFC, 0xFFFFFFF8
+SLOT_WRITTEN, SLOT_EMPTY = 0x2, 0x3
+U8, I32, TEXT = 0x01, 0x14, 0x21
+WITH_PAYLOAD = (TEXT, 0x41, 0x42)  # text and blobs: the slots after the entry hold the data
+
+
+class NvsError(ValueError):
+    """The NVS image cannot be edited safely. Nothing has been written when this is raised."""
+
+
 def nvs_crc32(ent_32: bytes) -> int:
     return binascii.crc32(ent_32[0:4] + ent_32[8:32], 0xFFFFFFFF) & 0xFFFFFFFF
 
 
-def parse_nvs(nvs_bytes: bytes) -> dict:
-    namespaces = {0: "__namespaces__"}
-    result = {}
-    for p in range(len(nvs_bytes) // 4096):
-        page = nvs_bytes[p * 4096 : (p + 1) * 4096]
-        p_state, p_seq = struct.unpack("<II", page[:8])
-        if p_state == 0xFFFFFFFF:
-            continue
-        bmap = page[32:64]
+def _page_state(nvs: bytes, page: int) -> int:
+    return struct.unpack_from("<I", nvs, page * NVS_PAGE)[0]
+
+
+def _slot_state(nvs: bytes, page: int, slot: int) -> int:
+    return (nvs[page * NVS_PAGE + 32 + slot // 4] >> ((slot % 4) * 2)) & 0x3
+
+
+def _slot_offset(page: int, slot: int) -> int:
+    return page * NVS_PAGE + 64 + slot * 32
+
+
+def iter_nvs_entries(nvs: bytes):
+    """Yield (page, slot, 32-byte entry) for every live entry, oldest page first, so the last match is the newest."""
+    pages = [p for p in range(len(nvs) // NVS_PAGE) if _page_state(nvs, p) != PAGE_UNINIT]
+    for p in sorted(pages, key=lambda p: struct.unpack_from("<I", nvs, p * NVS_PAGE + 4)[0]):
         i = 0
         while i < 126:
-            st = (bmap[i // 4] >> ((i % 4) * 2)) & 0x3
-            if st != 0x2:
+            if _slot_state(nvs, p, i) != SLOT_WRITTEN:
                 i += 1
                 continue
-            off = 64 + i * 32
-            ent = page[off : off + 32]
-            ns, typ, span, chunk_idx, crc = struct.unpack("<BBBBI", ent[:8])
-            key = ent[8:24].split(b"\x00", 1)[0].decode("utf-8", "replace")
-            if ns == 0 and typ == 0x01:
-                ns_idx = ent[24]
-                namespaces[ns_idx] = key
-                result.setdefault(key, {})
-                i += 1
-                continue
-            ns_name = namespaces.get(ns, f"ns_{ns}")
-            result.setdefault(ns_name, {})
-            if typ == 0x01:  # u8
-                val = ent[24]
-            elif typ == 0x11:  # i8
-                val = struct.unpack("<b", ent[24:25])[0]
-            elif typ == 0x02:  # u16
-                val = struct.unpack("<H", ent[24:26])[0]
-            elif typ == 0x12:  # i16
-                val = struct.unpack("<h", ent[24:26])[0]
-            elif typ == 0x04:  # u32
-                val = struct.unpack("<I", ent[24:28])[0]
-            elif typ == 0x14:  # i32
-                val = struct.unpack("<i", ent[24:28])[0]
-            elif typ == 0x21 and span > 1:  # sz string
-                str_len = struct.unpack("<H", ent[24:26])[0]
-                raw = b"".join(
-                    page[64 + (i + 1 + k) * 32 : 64 + (i + 2 + k) * 32]
-                    for k in range(span - 1)
-                )
-                val = raw[: max(0, str_len - 1)].decode("utf-8", "replace")
-            else:
-                val = f"<type=0x{typ:02x} span={span}>"
-            result[ns_name][key] = {
-                "value": val,
-                "page": p,
-                "slot": i,
-                "ns": ns,
-                "type": f"0x{typ:02x}",
-                "span": span,
-            }
-            i += max(1, span)
+            ent = bytes(nvs[_slot_offset(p, i) : _slot_offset(p, i) + 32])
+            yield p, i, ent
+            i += max(1, ent[2])
+
+
+def _entry_key(ent: bytes) -> str:
+    return ent[8:24].split(b"\x00", 1)[0].decode("utf-8", "replace")
+
+
+def nvs_namespaces(nvs: bytes) -> dict[int, str]:
+    """Namespace number -> name. The device hands the numbers out in creation order, so they differ between boards."""
+    return {ent[24]: _entry_key(ent) for _, _, ent in iter_nvs_entries(nvs) if ent[0] == 0 and ent[1] == U8}
+
+
+def parse_nvs(nvs_bytes: bytes) -> dict:
+    namespaces = nvs_namespaces(nvs_bytes)
+    result: dict = {}
+    numbers = {U8: "<B", 0x11: "<b", 0x02: "<H", 0x12: "<h", 0x04: "<I", I32: "<i"}
+    for p, i, ent in iter_nvs_entries(nvs_bytes):
+        ns, typ, span = ent[:3]
+        if ns == 0 and typ == U8:
+            result.setdefault(_entry_key(ent), {})
+            continue
+        if typ in numbers:
+            val = struct.unpack_from(numbers[typ], ent, 24)[0]
+        elif typ == TEXT and span > 1:
+            str_len = struct.unpack_from("<H", ent, 24)[0]
+            raw = nvs_bytes[_slot_offset(p, i + 1) : _slot_offset(p, i + span)]
+            val = raw[: max(0, str_len - 1)].decode("utf-8", "replace")
+        else:
+            val = f"<type=0x{typ:02x} span={span}>"
+        result.setdefault(namespaces.get(ns, f"ns_{ns}"), {})[_entry_key(ent)] = {
+            "value": val,
+            "page": p,
+            "slot": i,
+            "ns": ns,
+            "type": f"0x{typ:02x}",
+            "span": span,
+        }
     return result
 
 
-def patch_i32_or_u8_in_nvs(
-    nvs: bytearray, page_idx: int, slot_idx: int, new_val: int, is_u8: bool = False
-) -> None:
-    off = page_idx * 4096 + 64 + slot_idx * 32
-    ent = bytearray(nvs[off : off + 32])
-    if is_u8:
-        ent[24:32] = bytes([new_val & 0xFF]) + b"\xff" * 7
-    else:
-        ent[24:28] = struct.pack("<i", new_val)
-    crc = nvs_crc32(bytes(ent))
-    ent[4:8] = struct.pack("<I", crc)
-    nvs[off : off + 32] = ent
+def check_nvs_image(nvs: bytes) -> None:
+    """Raise NvsError unless `nvs` is a whole, undamaged NVS partition."""
+    if len(nvs) < 3 * NVS_PAGE or len(nvs) % NVS_PAGE:
+        raise NvsError(f"size is {len(nvs):,d} bytes; an NVS partition is at least 3 whole pages of {NVS_PAGE:,d} bytes")
+    for p in range(len(nvs) // NVS_PAGE):
+        state = _page_state(nvs, p)
+        head = nvs[p * NVS_PAGE : p * NVS_PAGE + 32]
+        head_crc = binascii.crc32(head[4:28], 0xFFFFFFFF) & 0xFFFFFFFF
+        if state == PAGE_FREEING:
+            raise NvsError(f"the device was moving page {p} when this was read; restart the board and read the partition again")
+        if state not in (PAGE_UNINIT, PAGE_ACTIVE, PAGE_FULL) or (state != PAGE_UNINIT and head_crc != struct.unpack_from("<I", head, 28)[0]):
+            raise NvsError(f"page {p} has no valid NVS page header; the dump is damaged or is not an NVS partition")
+    if all(_page_state(nvs, p) == PAGE_UNINIT for p in range(len(nvs) // NVS_PAGE)):
+        raise NvsError("the partition is blank (no page was ever written)")
+    for p, i, ent in iter_nvs_entries(nvs):
+        if ent[2] == 0 or i + ent[2] > 126 or nvs_crc32(ent) != struct.unpack_from("<I", ent, 4)[0]:
+            raise NvsError(f"entry checksum is wrong at page {p}, slot {i}; the dump is damaged")
+        if any(_slot_state(nvs, p, s) != SLOT_WRITTEN for s in range(i + 1, i + ent[2])):
+            raise NvsError(f"the value at page {p}, slot {i} is partly deleted; the dump is damaged")
+        if ent[1] in WITH_PAYLOAD:
+            size, _, stored = struct.unpack_from("<HHI", ent, 24)
+            payload = nvs[_slot_offset(p, i + 1) : _slot_offset(p, i + 1) + size]
+            if size > (ent[2] - 1) * 32 or binascii.crc32(payload, 0xFFFFFFFF) & 0xFFFFFFFF != stored:
+                raise NvsError(f"value checksum is wrong at page {p}, slot {i}; the dump is damaged")
 
 
-def upsert_i32_in_nvs(nvs: bytearray, ns_id: int, key: str, val: int) -> tuple[int, int]:
-    """Update an existing active i32 (0x14) key in-place across all pages, or allocate an empty slot."""
-    num_pages = len(nvs) // 4096
-    for p in range(num_pages):
-        p_off = p * 4096
-        p_state = struct.unpack("<I", nvs[p_off : p_off + 4])[0]
-        if p_state == 0xFFFFFFFF:
+def _find_entries(nvs: bytes, namespace: str, key: str) -> tuple[int, list[tuple[int, int, bytes]]]:
+    """Return (namespace number, every live copy of the key). A power cut can leave more than one copy."""
+    ids = [n for n, name in nvs_namespaces(nvs).items() if name == namespace]
+    if not ids:
+        raise NvsError(f"namespace {namespace!r} is not in this dump, so it does not come from the supported firmware")
+    hits = [(p, i, ent) for p, i, ent in iter_nvs_entries(nvs) if ent[0] == ids[0] and _entry_key(ent) == key]
+    return ids[0], hits
+
+
+def _put_entry(nvs: bytearray, page: int, slot: int, ent: bytearray) -> None:
+    ent[4:8] = struct.pack("<I", nvs_crc32(bytes(ent)))
+    nvs[_slot_offset(page, slot) : _slot_offset(page, slot) + 32] = ent
+
+
+def set_nvs_int(nvs: bytearray, namespace: str, key: str, val: int, typ: int = I32, create: bool = False) -> None:
+    """Set an integer setting wherever the dump holds it. With `create`, add it to the active page when it is absent."""
+    ns_id, hits = _find_entries(nvs, namespace, key)
+    low, high = (-(1 << 31), (1 << 31) - 1) if typ == I32 else (0, 0xFF)
+    if not low <= val <= high:
+        raise NvsError(f"{val} is out of range for {namespace}.{key} ({low} to {high})")
+    data = struct.pack("<i", val) if typ == I32 else bytes([val]) + b"\xff" * 7
+    for page, slot, old in hits:
+        if old[1] != typ:
+            raise NvsError(f"{namespace}.{key} has type 0x{old[1]:02x} in this dump, expected 0x{typ:02x}")
+        ent = bytearray(old)
+        ent[24 : 24 + len(data)] = data
+        _put_entry(nvs, page, slot, ent)
+    if hits:
+        return
+    if not create:
+        raise NvsError(f"setting {namespace}.{key} is not in this dump, so it does not come from the supported firmware")
+    for page in range(len(nvs) // NVS_PAGE):
+        if _page_state(nvs, page) != PAGE_ACTIVE:
             continue
-        bm = nvs[p_off + 32 : p_off + 64]
-        i = 0
-        while i < 126:
-            st = (bm[i // 4] >> ((i % 4) * 2)) & 0x3
-            if st != 0x2:
-                i += 1
-                continue
-            off = p_off + 64 + i * 32
-            ent = nvs[off : off + 32]
-            ent_ns, ent_typ, ent_span = ent[0], ent[1], ent[2]
-            ent_key = ent[8:24].split(b"\x00", 1)[0].decode("utf-8", "replace")
-            if ent_ns == ns_id and ent_key == key and ent_typ == 0x14:
-                patch_i32_or_u8_in_nvs(nvs, p, i, val, is_u8=False)
-                return p, i
-            i += max(1, ent_span)
-
-    for p in (0, 1, 2):
-        p_off = p * 4096
-        bm = bytearray(nvs[p_off + 32 : p_off + 64])
-        for i in range(126):
-            st = (bm[i // 4] >> ((i % 4) * 2)) & 0x3
-            if st == 0x3:
-                bm[i // 4] &= ~(1 << ((i % 4) * 2))
-                nvs[p_off + 32 : p_off + 64] = bm
-                ent = bytearray(32)
-                ent[0] = ns_id
-                ent[1] = 0x14  # i32
-                ent[2] = 1  # span=1
-                ent[3] = 0xFF  # chunk_idx
-                ent[8:24] = key.encode("utf-8")[:15].ljust(16, b"\x00")
-                ent[24:28] = struct.pack("<i", val)
-                ent[28:32] = b"\xff\xff\xff\xff"
-                crc = nvs_crc32(bytes(ent))
-                ent[4:8] = struct.pack("<I", crc)
-                nvs[p_off + 64 + i * 32 : p_off + 64 + (i + 1) * 32] = ent
-                return p, i
-    raise RuntimeError(f"No empty NVS slot found for i32 key {key} (ns={ns_id})")
-
-
-def append_u8_to_page1(nvs: bytearray, ns_id: int, key: str, val: int) -> int:
-    """Append or update a u8 key in Page 1 if an empty slot (0b11) exists."""
-    page_off = 4096
-    bmap = bytearray(nvs[page_off + 32 : page_off + 64])
-    # First check if key already exists as active (0b10) in Page 1
-    for i in range(126):
-        st = (bmap[i // 4] >> ((i % 4) * 2)) & 0x3
-        if st == 0x2:
-            off = page_off + 64 + i * 32
-            ent = nvs[off : off + 32]
-            ent_ns = ent[0]
-            ent_key = ent[8:24].split(b"\x00", 1)[0].decode("utf-8", "replace")
-            if ent_ns == ns_id and ent_key == key:
-                patch_i32_or_u8_in_nvs(nvs, 1, i, val, is_u8=True)
-                return i
-
-    # Otherwise find first Empty slot (0b11) in Page 0, 1, or 2
-    for p in (0, 1, 2):
-        p_off = p * 4096
-        bm = bytearray(nvs[p_off + 32 : p_off + 64])
-        for i in range(126):
-            st = (bm[i // 4] >> ((i % 4) * 2)) & 0x3
-            if st == 0x3:
-                # Set bitmap state from 0b11 (Empty) to 0b10 (Written): clear bit (i%4)*2
-                bm[i // 4] &= ~(1 << ((i % 4) * 2))
-                nvs[p_off + 32 : p_off + 64] = bm
-                ent = bytearray(32)
-                ent[0] = ns_id
-                ent[1] = 0x01  # u8
-                ent[2] = 1  # span=1
-                ent[3] = 0xFF  # chunk_idx
-                ent[8:24] = key.encode("utf-8")[:15].ljust(16, b"\x00")
-                ent[24:32] = bytes([val & 0xFF]) + b"\xff" * 7
-                crc = nvs_crc32(bytes(ent))
-                ent[4:8] = struct.pack("<I", crc)
-                nvs[p_off + 64 + i * 32 : p_off + 64 + (i + 1) * 32] = ent
-                return i
-    raise RuntimeError("No empty NVS slot found in Page 0 or Page 1")
-
-
-def update_string_in_page1(nvs: bytearray, ns_id: int, key: str, new_str: str) -> None:
-    """Update an existing span=2 string (<=31 chars) in Page 1 in-place."""
-    s_bytes = new_str.encode("utf-8") + b"\x00"
-    if len(s_bytes) > 32:
-        raise ValueError("In-place string update requires length <= 31 bytes")
-    page_off = 4096
-    bmap = nvs[page_off + 32 : page_off + 64]
-    for i in range(125):
-        st = (bmap[i // 4] >> ((i % 4) * 2)) & 0x3
-        if st != 0x2:
-            continue
-        off = page_off + 64 + i * 32
-        ent = bytearray(nvs[off : off + 32])
-        if ent[0] == ns_id and ent[1] == 0x21 and ent[2] == 2:
-            ent_key = ent[8:24].split(b"\x00", 1)[0].decode("utf-8", "replace")
-            if ent_key == key:
-                data_slot = s_bytes.ljust(32, b"\xff")
-                data_crc = binascii.crc32(s_bytes, 0xFFFFFFFF) & 0xFFFFFFFF
-                ent[24:26] = struct.pack("<H", len(s_bytes))
-                ent[26:28] = b"\xff\xff"
-                ent[28:32] = struct.pack("<I", data_crc)
-                ent[4:8] = struct.pack("<I", nvs_crc32(bytes(ent)))
-                nvs[off : off + 32] = ent
-                nvs[off + 32 : off + 64] = data_slot
+        for slot in range(126):
+            if _slot_state(nvs, page, slot) == SLOT_EMPTY:
+                nvs[page * NVS_PAGE + 32 + slot // 4] &= ~(1 << ((slot % 4) * 2)) & 0xFF
+                ent = bytearray([ns_id, typ, 1, 0xFF]) + bytes(4) + key.encode("utf-8")[:15].ljust(16, b"\x00")
+                _put_entry(nvs, page, slot, ent + data.ljust(8, b"\xff"))
                 return
-    raise KeyError(f"String key {key} (ns={ns_id}) not found in Page 1")
+    raise NvsError(f"no free slot in the active page for {namespace}.{key}")
+
+
+def set_nvs_text(nvs: bytearray, namespace: str, key: str, new_str: str) -> None:
+    """Replace a string in place. The new text must need as many 32-byte slots as the old one."""
+    _, hits = _find_entries(nvs, namespace, key)
+    if not hits or any(old[1] != TEXT for _, _, old in hits):
+        raise NvsError(f"text setting {namespace}.{key} is not in this dump, so there is nothing to replace")
+    raw = new_str.encode("utf-8") + b"\x00"
+    for page, slot, old in hits:
+        room = (old[2] - 1) * 32
+        if not room - 32 < len(raw) <= room:
+            raise NvsError(f"new {namespace}.{key} must be {room - 32} to {room - 1} bytes long to replace the stored text in place")
+        ent = bytearray(old)
+        ent[24:32] = struct.pack("<HHI", len(raw), 0xFFFF, binascii.crc32(raw, 0xFFFFFFFF) & 0xFFFFFFFF)
+        _put_entry(nvs, page, slot, ent)
+        nvs[_slot_offset(page, slot + 1) : _slot_offset(page, slot + old[2])] = raw.ljust(room, b"\xff")
+
+
+def write_atomic(path: Path, data: bytes) -> None:
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_bytes(data)
+    os.replace(tmp, path)
 
 
 def require_nvs_dump(path: Path) -> None:
@@ -263,54 +246,133 @@ def cmd_status(args: argparse.Namespace) -> None:
             print(f"  {k:18s} = {repr(meta['value']):38s} (page={meta['page']}, slot={meta['slot']}, type={meta['type']})")
 
 
+def fail(message: str) -> None:
+    print(f"error: {message}", file=sys.stderr)
+    sys.exit(2)
+
+
+def build_optimized_nvs(base: bytes, args: argparse.Namespace) -> bytes:
+    check_nvs_image(base)
+    nvs = bytearray(base)
+    # Battery ADC and charging status pins
+    set_nvs_int(nvs, "lcd_cfg", "p_bat", args.p_bat)
+    set_nvs_int(nvs, "lcd_cfg", "p_chg", args.p_chg)
+    # Chat bubble UI (0 = only the face is shown)
+    set_nvs_int(nvs, "lcd_cfg", "u_wch", args.wechat)
+    # 0 = unbind to personal xiaozhi.me for Voice Cloning, 1 = shared bypass
+    set_nvs_int(nvs, "wifi", "pypass_device", args.pypass_device, typ=U8)
+    # Hardware audio & wake-word tuning:
+    #   - snd_wake: 1 = upload wake-word audio so AI immediately greets/replies on wake
+    #   - mic_gain: for aud_type=0 (INMP441 I2S simplex), right-bit-shift 8..16 (10 = 4x louder than default 12)
+    #   - vad_mode: 0 = most sensitive VAD mode (0..3)
+    #   - output_volume: speaker volume 0..100 (85 = crisp room-filling output)
+    set_nvs_int(nvs, "lcd_cfg", "snd_wake", args.snd_wake, create=True)
+    set_nvs_int(nvs, "lcd_cfg", "mic_gain", args.mic_gain, create=True)
+    set_nvs_int(nvs, "lcd_cfg", "vad_mode", args.vad_mode, create=True)
+    set_nvs_int(nvs, "audio", "output_volume", args.volume, create=True)
+    set_nvs_text(nvs, "display", "theme", args.theme)
+    # Weather/clock/lunar idle screen, LED music visualizer & song thumbnail
+    set_nvs_int(nvs, "config", "enable_weather", 1 if args.enable_weather else 0, typ=U8, create=True)
+    set_nvs_int(nvs, "config", "led_visualizer", 1, typ=U8, create=True)
+    set_nvs_int(nvs, "config", "thumb_song", 1, typ=U8, create=True)
+    if args.ssid:
+        set_nvs_text(nvs, "wifi", "ssid", args.ssid)
+    if args.password is not None:
+        set_nvs_text(nvs, "wifi", "password", args.password)
+    return bytes(nvs)
+
+
+def load_serial_supervisor():
+    if "serial_supervisor" not in sys.modules:
+        path = ROOT / "tools/mochi-soul-engine/serial_supervisor.py"
+        spec = importlib.util.spec_from_file_location("serial_supervisor", path)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules["serial_supervisor"] = module
+        spec.loader.exec_module(module)
+    return sys.modules["serial_supervisor"]
+
+
+def resolve_flash_port(port: str) -> str:
+    found = sorted(glob.glob(port)) or ([port] if os.path.exists(port) else [])
+    if not found:
+        fail(f"no board on {port}. Connect it, or name the port with --port. Nothing was flashed.")
+    if len(found) > 1:
+        fail(f"{len(found)} devices match {port} ({', '.join(found)}). Name one with --port. Nothing was flashed.")
+    return found[0]
+
+
+def confirm_flash(yes: bool) -> None:
+    if yes:
+        return
+    if not sys.stdin.isatty():
+        fail("--flash needs a confirmation: add --yes to run it from a script. Nothing was flashed.")
+    try:
+        answer = input("Type yes to write: ")
+    except EOFError:
+        answer = ""
+    if answer.strip().lower() != "yes":
+        fail("not confirmed. Nothing was flashed.")
+
+
+def flash_nvs(image: Path, base_nvs: Path, args: argparse.Namespace) -> None:
+    size = image.stat().st_size
+    if size != NVS_PARTITION_BYTES:
+        fail(
+            f"the image is {size:,d} bytes but the NVS partition is exactly {NVS_PARTITION_BYTES:,d}. A longer one would "
+            "run into otadata at 0xD000, a shorter one would leave old settings behind. Nothing was flashed."
+        )
+    port = resolve_flash_port(args.port)
+    dumped = time.strftime("%Y-%m-%d %H:%M", time.localtime(base_nvs.stat().st_mtime))
+    print(
+        f"This replaces every saved setting on {port}, Wi-Fi included, "
+        f"with {image.name} (built from the dump of {dumped})."
+    )
+    confirm_flash(args.yes)
+    with open(load_serial_supervisor().get_flash_lock_path(), "a") as lock:
+        for _ in range(10):
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                time.sleep(0.1)
+        else:
+            fail("another program is flashing a board. Nothing was flashed.")
+        time.sleep(1.0)  # a running studio polls this lock and closes the port within a second
+        cmd = [
+            "uvx", "--from", "esptool", "esptool", "--chip", "esp32s3",
+            "--port", port, "--baud", "921600",
+            "write-flash", hex(NVS_OFFSET), str(image),
+        ]
+        try:
+            subprocess.run(cmd, check=True)
+        except (OSError, subprocess.CalledProcessError) as exc:
+            print(
+                f"error: flashing failed ({exc}). The settings on the board may be incomplete: "
+                f"run it again, or write your dump {base_nvs.name} back to {hex(NVS_OFFSET)}.",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+
+
 def cmd_optimize(args: argparse.Namespace) -> None:
     base_nvs = Path(args.base_nvs)
     require_nvs_dump(base_nvs)
-    nvs = bytearray(base_nvs.read_bytes())
-    # 1. Enable Battery ADC (GPIO 17) & Charging Status (GPIO 38) in lcd_cfg (ns=5, Page 0 slots 113 & 114)
-    patch_i32_or_u8_in_nvs(nvs, 0, 113, args.p_bat, is_u8=False)
-    patch_i32_or_u8_in_nvs(nvs, 0, 114, args.p_chg, is_u8=False)
-    # 1b. Disable WeChat bubble chat UI (u_wch = 0 at Page 1 slot 17) so only the face is shown
-    patch_i32_or_u8_in_nvs(nvs, 1, 17, args.wechat, is_u8=False)
-    # 1c. Control wifi.pypass_device (Page 1 slot 31, u8): 0 = unbind to personal xiaozhi.me for Voice Cloning, 1 = shared bypass
-    patch_i32_or_u8_in_nvs(nvs, 1, 31, args.pypass_device, is_u8=True)
-    # 1d. Hardware audio & wake-word tuning:
-    #   - lcd_cfg.snd_wake (ns=5, i32): 1 = upload wake-word audio so AI immediately greets/replies on wake
-    #   - lcd_cfg.mic_gain (ns=5, i32): for aud_type=0 (INMP441 I2S simplex), right-bit-shift 8..16 (10 = 4x louder than default 12)
-    #   - lcd_cfg.vad_mode (ns=5, i32): 0 = most sensitive VAD mode (0..3)
-    #   - audio.output_volume (ns=11, i32): speaker volume 0..100 (85 = crisp room-filling output)
-    upsert_i32_in_nvs(nvs, 5, "snd_wake", args.snd_wake)
-    upsert_i32_in_nvs(nvs, 5, "mic_gain", args.mic_gain)
-    upsert_i32_in_nvs(nvs, 5, "vad_mode", args.vad_mode)
-    upsert_i32_in_nvs(nvs, 11, "output_volume", args.volume)
-    # 2. Switch display.theme (ns=8, Page 1 slot 2) from 'light' to 'dark'
-    update_string_in_page1(nvs, 8, "theme", args.theme)
-    # 3. Enable weather/clock/lunar idle screen (ns=2 'config', key='enable_weather' = 1)
-    slot_w = append_u8_to_page1(nvs, 2, "enable_weather", 1 if args.enable_weather else 0)
-    # 4. Enable LED music visualizer & song thumbnail (ns=2 'config')
-    slot_l = append_u8_to_page1(nvs, 2, "led_visualizer", 1)
-    slot_t = append_u8_to_page1(nvs, 2, "thumb_song", 1)
-    # 5. Optional Wi-Fi update
-    if args.ssid:
-        update_string_in_page1(nvs, 6, "ssid", args.ssid)
-    if args.password is not None:
-        update_string_in_page1(nvs, 6, "password", args.password)
-
     out_path = Path(args.out)
-    out_path.write_bytes(nvs)
+    if out_path.resolve() == base_nvs.resolve():
+        fail(f"--out is the dump itself ({base_nvs.name}); keep that file as your backup and write to another one")
+    try:
+        nvs = build_optimized_nvs(base_nvs.read_bytes(), args)
+    except NvsError as exc:
+        fail(f"{base_nvs.name}: {exc}. Nothing was written.")
+    write_atomic(out_path, nvs)
     print(
         f"Optimized NVS saved to {out_path} "
         f"(p_bat={args.p_bat}, p_chg={args.p_chg}, mic_gain={args.mic_gain}, "
         f"vad_mode={args.vad_mode}, snd_wake={args.snd_wake}, volume={args.volume}, "
-        f"theme={args.theme}, enable_weather slot={slot_w}, led_visualizer slot={slot_l}, thumb_song slot={slot_t})"
+        f"theme={args.theme})"
     )
     if args.flash:
-        cmd = [
-            "uvx", "--from", "esptool", "esptool",
-            "--port", args.port, "--baud", "921600",
-            "write-flash", "0x9000", str(out_path),
-        ]
-        subprocess.run(cmd, check=True)
+        flash_nvs(out_path, base_nvs, args)
 
 
 # ─── Terminal Health Dashboard & Live Telemetry ──────────────────────────────
@@ -532,31 +594,23 @@ def audit_profile_and_theme(nvs_path: Path, theme_path: Path) -> dict:
     theme_ok = False
     hide_subtitle = None
     has_robot2 = False
-    checksum_ok = False
     n_files = 0
+    pack_state = "not built"
     if theme_path.exists():
-        tb = theme_path.read_bytes()
-        n_files, stored_cs, calc_len = struct.unpack("<III", tb[:12])
-        data_start = 12 + n_files * 44
-        calc_cs = sum(tb[12 : 12 + calc_len]) & 0xFFFF
-        checksum_ok = (stored_cs == calc_cs)
-        for i in range(n_files):
-            ent = tb[12 + i * 44 : 12 + (i + 1) * 44]
-            fname = ent[:32].split(b"\x00", 1)[0].decode("utf-8", "replace")
-            if fname == "index.json":
-                sz_i, off_i, _, _ = struct.unpack("<IIHH", ent[32:44])
-                raw_i = tb[data_start + off_i + 2 : data_start + off_i + 2 + sz_i]
-                idx_json = json.loads(raw_i.rstrip(b"\x00").decode("utf-8", "replace"))
-                hide_subtitle = idx_json.get("hide_subtitle")
-                emojis = idx_json.get("emoji_collection", [])
-                has_robot2 = any(e.get("name") == "robot_2" for e in emojis)
-                break
-        theme_ok = checksum_ok and (hide_subtitle is True) and has_robot2
+        try:
+            files, idx_json = check_pack(theme_path.read_bytes())
+            n_files = len(files)
+            hide_subtitle = idx_json.get("hide_subtitle")
+            has_robot2 = any(e.get("name") == "robot_2" for e in idx_json["emoji_collection"])
+            theme_ok = (hide_subtitle is True) and has_robot2
+            pack_state = "OK"
+        except AssetPackError as exc:
+            pack_state = f"DAMAGED ({exc})"
 
     checks = [
         ("Battery ADC Guard (RB5320)", p_bat == -1 and p_chg == -1, f"p_bat={p_bat}, p_chg={p_chg} (TP4056 power-only, 0% ghost disabled)"),
         ("Face-Only Mode (No Chat UI)", u_wch == 0 and hide_subtitle is True, f"u_wch={u_wch}, hide_subtitle={hide_subtitle}"),
-        ("Procedural Mochi-21 Assets", theme_ok, f"{n_files} assets, checksum={'OK' if checksum_ok else 'ERR'}, robot_2={'OK' if has_robot2 else 'MISSING'}"),
+        ("Procedural Mochi-21 Assets", theme_ok, f"{n_files} assets, pack={pack_state}, robot_2={'OK' if has_robot2 else 'MISSING'}"),
         ("Dark Mode + Idle Weather + LED", theme_mode == "dark" and en_weather == 1 and led_vis == 1, f"theme={theme_mode}, weather={en_weather}, led_vis={led_vis}"),
     ]
     return {"ssid": ssid, "checks": checks}
@@ -680,7 +734,8 @@ def main() -> None:
     p_opt.add_argument("--password", default=None)
     p_opt.add_argument("--base-nvs", default=str(ORIG_NVS), help="your own dump of the NVS partition (read only; not shipped in this repo)")
     p_opt.add_argument("--out", default=str(DEFAULT_NVS))
-    p_opt.add_argument("--flash", action="store_true")
+    p_opt.add_argument("--flash", action="store_true", help="Write the image to the board after you confirm")
+    p_opt.add_argument("-y", "--yes", action="store_true", help="Confirm --flash without a prompt")
     p_opt.add_argument("--port", default=DEFAULT_PORT)
     p_opt.set_defaults(func=cmd_optimize)
 
