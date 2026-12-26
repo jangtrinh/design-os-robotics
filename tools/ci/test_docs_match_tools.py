@@ -133,7 +133,7 @@ class DocsMatchTools(unittest.TestCase):
         self.assertGreaterEqual(len(found), at_least, f"{pattern} no longer fits the docs")
         for doc, value in found:
             with self.subTest(doc=doc, pattern=pattern):
-                self.assertIn(value, allowed)
+                self.assertIn(value, allowed, f"update {doc}: the code or the report in plans/reports/ now says otherwise")
 
     def test_pack_sizes(self):
         gifs = [p.stat().st_size for p in (ROOT / "themes/procedural-mochi").glob("*.gif") if p.stem != "mochi_60fps_spring_transition"]
