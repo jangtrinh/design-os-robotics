@@ -1,5 +1,7 @@
 # 11 — Kiến trúc Avatar Tự Vẽ Bằng Code (Procedural / Parametric Vector Face Engine) cho `RoBot.5320`
 
+> **Số liệu của bộ GIF đầu tiên.** Bài này đo bộ 21 GIF đầu tiên (`250,580 bytes`). Bộ đang có trong repo nặng `222,892 bytes` (`217.67 KB`), xem [`benchmark-avatar-perf.json`](../plans/reports/benchmark-avatar-perf.json).
+
 > **Kết luận Thực nghiệm**: Hoàn toàn khả thi và **nhẹ hơn từ 10.46 lần đến $\infty$ lần** so với dùng ảnh GIF truyền thống.
 > - **Phương án A (Zero-Firmware-Mod — Procedural GIF Compiler bằng Python [`tools/cook-procedural-avatar.py`](../tools/cook-procedural-avatar.py))**: Toàn bộ **21 trạng thái cảm xúc riêng biệt** (GIF `240x240`, 12 đến 16 khung hình mỗi trạng thái, tổng **312 khung hình**, hiển thị tràn viền trên màn hình `240x320`) tự vẽ bằng toán học chỉ nặng tổng cộng **`250,580 bytes` (`244.71 KB`)** — trung bình **`11.7 KB` / biểu cảm**, giảm **90.4%** dung lượng so với bộ 21 GIF gốc (`2,621,717 bytes` / `2,560.27 KB`) và, **nếu** con số `801,236 bytes` của bộ 6 GIF cắt từ video là đúng (**chưa kiểm chứng**: bộ đó không còn trong repo và không có nguồn), thì nhẹ hơn khoảng **3.20 lần**.
 > - **Phương án B (Native On-Chip C++ Parametric Engine — Kiến trúc Anki Cozmo / Stack-chan / RoboEyes)**: Tốn **`0 KB` Flash assets**, chỉ **`64 bytes` RAM** cho vector trạng thái, chạy mượt **`60 FPS` với `< 3%` CPU**, mở khóa **vô hạn biểu cảm nội suy lò xo (Spring Physics)**, **nhép môi theo biên độ âm thanh thời gian thực (Real-time Lip-Sync)** và **liếc mắt theo vị trí người ngồi (`HC-SR04`)**.

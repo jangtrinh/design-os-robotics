@@ -6,7 +6,7 @@ benchmark-avatar-perf.py — Quantitative Performance & Compression Benchmark Su
 for RoBot.5320 (ESP32-S3 240MHz + ST7789 240x320 + esp_mmap_assets lv_gif).
 
 Measures (Pure Python + Pillow, zero external numeric dependencies):
-  1. Partition-level Flash footprint, free space in 5.25MB (0xAA0000), and unique emotion coverage.
+  1. Partition-level Flash footprint, free space in 5.375 MiB (0xAA0000), and unique emotion coverage.
   2. Per-emotion (21/21) GIF byte size, LZW compression ratio vs raw RGB565 (12-16 frames per GIF, 312 frames total).
   3. Actual GIF frame decode speed (us/frame & ms/loop), horizontal RLE/LZW scanline spans per frame
      (the primary bottleneck in lv_gif gifdec.c on Xtensa LX7), and inter-frame dirty pixel ratio.
@@ -27,7 +27,7 @@ ROOT = Path(__file__).resolve().parent.parent
 FACTORY_BIN = ROOT / "profiles/example-esp32s3-n16r8/partitions/08-assets-0xAA0000.bin"
 PROCEDURAL_BIN = ROOT / "themes/procedural-mochi-fullvien-240x320.bin"
 LOOSE_GIF_DIR = ROOT / "themes/procedural-mochi"
-PARTITION_MAX_BYTES = 0x540000  # 5,505,024 bytes (5.25 MB)
+PARTITION_MAX_BYTES = 0x560000  # 5,636,096 bytes (5.375 MiB)
 
 
 def mean(vals) -> float:
@@ -283,7 +283,7 @@ def main() -> None:
     fmt_row("Avg Size per Emotion GIF", "avg_gif_kb", ",.2f", " KB")
     fmt_row("LZW Compression Ratio vs Raw RGB565", "avg_compression_ratio", ",.1f", "x")
     fmt_row("Total Flash Image (.bin)", "total_bin_mb", ".2f", " MB")
-    fmt_row("Free Space in 0xAA0000 (5.25MB)", "flash_free_mb", "+.2f", " MB")
+    fmt_row("Free Space in 0xAA0000 (5.375MiB)", "flash_free_mb", "+.2f", " MB")
     fmt_row("Avg Palette Colors Used", "avg_colors", ".1f", " colors")
     fmt_row("Horizontal RLE Spans / Scanline", "avg_spans_per_scanline", ".2f", " spans")
     fmt_row("Horizontal RLE Spans / Frame", "avg_spans_per_frame", ",.0f", " spans")

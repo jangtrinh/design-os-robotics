@@ -32,7 +32,7 @@ Stock Xiaozhi `mmap_assets` packs ship 21 video-ripped GIFs (`2,560.27 KB`) or r
 | **Physical companion enclosure & dock** | Bare devkit stack or laser-cut acrylic sandwich with M2/M3 standoffs | None (software-only assets) | **`MC-RB5320-R03` 6-part zero-screw snap-hinge FDM unibody (`86.0 × 48.1 × 104.0 mm`)** — `11°` twin crown hook-hinges, `0.25 mm` elastic cantilever snaps, `132` parametric micro-apertures, `50 mm` open-floor 3× USB-C pass-through dock (`6/6` digital production gates `PASS`, [`spec`](hardware/mc-rb5320-r03/README.md)) |
 | **21 emotion animations** | 21 video-ripped GIFs (`2,560.27 KB` total) | Often 6 unique GIFs duplicated across 21 slots | **21 unique 100% authentic Mochi GIFs in `217.67 KB`** (`222,892` bytes, `-91.3%`) reconstructed from `108,522` SoA scanline spans ([report](plans/reports/benchmark-avatar-perf.json)) |
 | **Palette & LZW density** | Unconstrained 256-color palettes (`min_code_size = 8`) | Mixed resolutions (`128×128` to `320×240`) | **8-color `MOCHI_PALETTE_8` Global Color Table** (`LZW min_code_size = 3`, `4.03` RLE spans/scanline, `122.3×` vs raw RGB565) |
-| **Wake-word + 21 GIFs fit in `0xAA0000`** | WakeNet9 only (`1.07 MB` `srmodels.bin`) | Often overflows the partition when paired with MultiNet | **Fits `ESP-SR MultiNet6` (`"Mochi / Hey Mochi / Hi Mochi"`, `3.67 MB`) + all 21 Mochi GIFs** inside the 5,636,096-byte `0xAA0000` partition, with `80,338` bytes free |
+| **Wake-word + 21 GIFs fit in `0xAA0000`** | WakeNet9 only (`1.07 MB` `srmodels.bin`) | Often overflows the partition when paired with MultiNet | **Fits `ESP-SR MultiNet6` (`"Mochi / Hey Mochi / Hi Mochi"`, `3.67 MB`) + all 21 Mochi GIFs** inside the 5,636,096-byte `0xAA0000` partition, with `82,839` bytes free |
 | **Idle behavior & self-evolution** | Waits for wake word; stateless | Static loops | **Host-side 4D homeostasis + `EVO-01..03` Self-Evolution** (Relative-Share Genome, Dual-Track Phenotype, SQLite WAL Dream Consolidation) |
 | **USB-JTAG serial health & WDT rescue** | Manual `esptool` / serial monitor resets board | None | **Single-owner passive `SerialSupervisor` (`DTR=False, RTS=False`) + 12-state Watchdog Auto-Rescue FSM** (`serial_supervisor.py`) |
 | **Local dev studio** | Cloud console only | None | **Local studio on `127.0.0.1:4185`** with 60fps authentic Mochi vector canvas, `/api/genome`, `/api/dream`, `/api/watchdog`, `/ota` bypass, and `/api/hud.png` |
@@ -118,7 +118,7 @@ All 6 parts passed automated digital production gates (`6/6 PASS`). Physical pro
 - **Measured size** (single-run host measurement from [`plans/reports/benchmark-avatar-perf.json`](plans/reports/benchmark-avatar-perf.json)):
   - Total across 21 GIFs: **`222,892 bytes` (`217.67 KB`)**, averaging **`10.37 KB`** per emotion (`4.64 KB` for `confused.gif` up to `19.97 KB` for `angry.gif`).
   - Average horizontal RLE spans per scanline: **`4.03`**, yielding a **`122.3×`** compression ratio against raw RGB565 frames.
-  - Host LZW decode latency (Python/Pillow on Apple Silicon, single-run): **`106.0 µs/frame`**. Estimated ESP32-S3 decode time (`240 MHz`, scaled from host span/pixel complexity, *not* on-device cycle-counter telemetry): ~`3.25 ms/frame` (~`4.1%` of one core at `12.5 fps`).
+  - Host LZW decode latency (Python/Pillow on Apple Silicon, single-run): **`103.1 µs/frame`**. Estimated ESP32-S3 decode time (`240 MHz`, scaled from host span/pixel complexity, *not* on-device cycle-counter telemetry): ~`3.25 ms/frame` (~`4.1%` of one core at `12.5 fps`).
 
 <p align="center">
   <img src="docs/assets/brand/faces-21.png" alt="All 21 Canonical Mochi-21 faces rendered from code" width="100%" />
@@ -150,7 +150,7 @@ Project Mochi-Soul evolves each robot's personality and visual expression over w
    - **Track B (On-Device `0xAA0000` Flash Pack)**: [`tools/cook-procedural-avatar.py`](tools/cook-procedural-avatar.py) accepts `--stage`, `--genome-json` (the five genes above) and `--srmodels-bin` and enforces a **5-step Flash Budget Degradation Ladder** (`step 0`: full phenotype accents + sparkles -> `step 4`: canonical 21-GIF base pack) so the packed `.bin` never exceeds `5,619,712` bytes (the `0xAA0000` partition less a 16 KB reserve).
 3. **`EVO-03` & `EVO-03b` — Idempotent SQLite WAL Dream Consolidation & 12-State Watchdog Auto-Rescue FSM (`engine.py`, `serial_supervisor.py`)**:
    - **Dream Consolidation (`dream_journal`)**: Once per quiet-hours window (`date_key`, `UNIQUE` index with `BEGIN IMMEDIATE` transaction lock), Mochi replays the past 24 hours of episodic memories, evolves its genome (`delta_json`), and composes a bilingual morning reflection delivered on the first wake event after `07:30`.
-   - **Single-Owner USB-JTAG `SerialSupervisor` (`serial_supervisor.py`)**: Holds exclusive non-resetting ownership (`DTR=False, RTS=False`) of `/dev/cu.usbmodem*`, parses boot/panic/watchdog signatures (`Task watchdog got triggered`, `Guru Meditation Error`), and executes a **12-state Watchdog Auto-Rescue FSM** (`DISCONNECTED`, `MONITORING`, `SUSPECT`, `CAPTURE`, `CONFIRMED`, `PULSING`, `VERIFYING`, `BOOT_GRACE`, `COOLDOWN`, `LOCKED_OUT`, `YIELDED`, `DOWNLOAD_MODE`) with a circuit breaker (at most `3` resets in a rolling hour). By default it only watches and resets when you ask (`POST /api/watchdog/rescue`); automatic resets need `--wdt-rescue auto`.
+   - **Single-Owner USB-JTAG `SerialSupervisor` (`serial_supervisor.py`)**: Holds exclusive non-resetting ownership (`DTR=False, RTS=False`) of `/dev/cu.usbmodem*`, reads boot, download-mode and watchdog lines (`Task watchdog got triggered`), and executes a **12-state Watchdog Auto-Rescue FSM** (`DISCONNECTED`, `MONITORING`, `SUSPECT`, `CAPTURE`, `CONFIRMED`, `PULSING`, `VERIFYING`, `BOOT_GRACE`, `COOLDOWN`, `LOCKED_OUT`, `YIELDED`, `DOWNLOAD_MODE`) with a circuit breaker (at most `3` resets in a rolling hour). By default it only watches and resets when you ask (`POST /api/watchdog/rescue`); automatic resets need `--wdt-rescue auto`.
 
 ---
 
@@ -257,11 +257,11 @@ All numbers below are **single-run host measurements** produced on Apple Silicon
 
 | Subsystem | Script | Headline metric (single-run host) | Report JSON |
 | :--- | :--- | :--- | :--- |
-| **Canonical Mochi-21 Avatar Pack** | `python3 tools/benchmark-avatar-perf.py` | **`217.67 KB`** (`222,892 B`) for 21 GIFs (`-91.3%` vs `2,560.27 KB`); `106.0 µs/frame` host LZW decode | [`benchmark-avatar-perf.json`](plans/reports/benchmark-avatar-perf.json) |
-| **4D Homeostasis & EVO-01..03 Soul** | `python3 tools/mochi-soul-engine/engine.py benchmark` | **`0.76 µs/tick`** (`1,310,618 ticks/s`); `0.15 ms` SQLite WAL write; `28/28` quiet-hour suppressions | [`benchmark-mochi-soul-engine.json`](plans/reports/benchmark-mochi-soul-engine.json) |
-| **Proactive `ota_1` Bridge & HUD** | `python3 tools/mochi-soul-engine/bridge.py benchmark` | **`2.19 ms/card`** for `240×320` PNG (`2,767 B`); `0.92 µs/packet` schema guard (`9/9` malformed rejected) | [`benchmark-proactive-bridge.json`](plans/reports/benchmark-proactive-bridge.json) |
-| **60fps 12-DOF Spring & Lip-Sync** | `python3 tools/mochi-soul-engine/reflex_60fps.py` | **`2.60 µs/frame`** 12-DOF step; `420/420` emotion pairs settle in `8.0 frames` (`133.3 ms`); lip-sync $r = 0.9592$ | [`benchmark-reflex-60fps.json`](plans/reports/benchmark-reflex-60fps.json) |
-| **Live Studio & Local `/ota` Hub** | `python3 tools/mochi-soul-engine/app.py --benchmark` | **`169.55 µs/event`** (`5,898 events/s`) end-to-end pipeline; `20/20` JSON-RPC 2.0 MCP tools valid | [`benchmark-live-companion-app.json`](plans/reports/benchmark-live-companion-app.json) |
+| **Canonical Mochi-21 Avatar Pack** | `python3 tools/benchmark-avatar-perf.py` | **`217.67 KB`** (`222,892 B`) for 21 GIFs (`-91.3%` vs `2,560.27 KB`); `103.1 µs/frame` host LZW decode | [`benchmark-avatar-perf.json`](plans/reports/benchmark-avatar-perf.json) |
+| **4D Homeostasis & EVO-01..03 Soul** | `python3 tools/mochi-soul-engine/engine.py benchmark` | **`0.61 µs/tick`** (`1,632,409 ticks/s`); `3.03 µs` SQLite WAL write; `0` quiet-hour violations in a simulated day | [`benchmark-mochi-soul-engine.json`](plans/reports/benchmark-mochi-soul-engine.json) |
+| **Proactive `ota_1` Bridge & HUD** | `python3 tools/mochi-soul-engine/bridge.py benchmark` | **`2.11 ms/card`** for `240×320` PNG (`5,110 B`); `1.00 µs/packet` schema guard (`9/9` malformed rejected) | [`benchmark-proactive-bridge.json`](plans/reports/benchmark-proactive-bridge.json) |
+| **60fps 12-DOF Spring & Lip-Sync** | `python3 tools/mochi-soul-engine/reflex_60fps.py` | **`2.52 µs/frame`** 12-DOF step; `420/420` emotion pairs settle in `8.0 frames` (`133.3 ms`); lip-sync $r = 0.9592$ | [`benchmark-reflex-60fps.json`](plans/reports/benchmark-reflex-60fps.json) |
+| **Live Studio & Local `/ota` Hub** | `python3 tools/mochi-soul-engine/app.py --benchmark` | **`190.13 µs/event`** (`5,260 events/s`) end-to-end pipeline; `20/20` JSON-RPC 2.0 MCP tools valid | [`benchmark-live-companion-app.json`](plans/reports/benchmark-live-companion-app.json) |
 
 <p align="center">
   <img src="docs/assets/brand/showcase.png" alt="Host benchmark summary and Canonical Mochi-21 preview" width="100%" />
@@ -278,7 +278,7 @@ All numbers below are **single-run host measurements** produced on Apple Silicon
 | **Locomotion & Sensors** | 6× SG90 servo channels (`LF, RF, LH, RH, LW, RW`) + `HC-SR04` (`GPIO 11/12`) | Driven by `ota_1` (`0x560000`, `xingzhi-cube-1.54tft-wifi v2.5.3`) |
 | **Assets Partition** | `mmap_assets` at flash offset `0xAA0000` (`0x560000` = 5,636,096 bytes, 5.375 MiB) | 12-byte header + 44-byte file entries + `ZZ`-prefixed payloads (`srmodels.bin` / `srmodels_mn6_en.bin`, font, `index.json`, 21 `emoji_*.gif`) |
 
-> **Never boot `ota_0` (`0x020000`).** On `RoBot.5320`, slot `ota_0` holds an older `v2.2.2` 4-servo build that lacks the 6-servo quadruped mixer and `HC-SR04` ultrasonic driver. Keep `otadata` (`0x00d000`) pointed at **`ota_1` (`0x560000`)**.
+> **Never boot `ota_0` (`0x020000`).** On `RoBot.5320`, slot `ota_0` holds an older `v2.4.2` 4-servo build that lacks the 6-servo quadruped mixer and `HC-SR04` ultrasonic driver. Keep `otadata` (`0x00d000`) pointed at **`ota_1` (`0x560000`)**.
 
 ---
 
