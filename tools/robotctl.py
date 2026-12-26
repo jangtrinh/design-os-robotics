@@ -5,13 +5,14 @@
 robotctl.py — Complete CLI Mastery & Optimization Toolkit for RoBot.5320 (ESP32-S3 N16R8)
 Supports:
   - Inspecting & decoding all active NVS namespaces/keys (wifi, lcd_cfg, config, display, audio, mqtt, websocket)
-  - In-place & new-entry NVS patching with valid ESP-IDF CRC32 (set-wifi, set-tuning, enable-hud, etc.)
-  - Instant OTA slot switching (ota_0 <-> ota_1) via 0xD000 otadata
-  - Building full-bleed 240x320 esp_mmap_assets themes with crisp #FFFFFF HUD status bar
+  - Editing a copy of your NVS dump by setting name, with valid ESP-IDF CRC32 (`optimize`)
+  - Writing that image back to one board after a confirmation (`optimize --flash`)
 """
 import argparse
 import binascii
+import fcntl
 import glob
+import importlib.util
 import json
 import os
 import re
@@ -38,6 +39,8 @@ ROBOT_MAC_FRAG = ROBOT_MAC_FULL.replace(":0", ":")
 ROBOT_LAN_IP = os.environ.get("ROBOT_IP", "")
 
 
+NVS_OFFSET = 0x9000
+NVS_PARTITION_BYTES = 0x4000  # otadata starts at 0xD000 (see CONTEXT.md)
 NVS_PAGE = 4096
 PAGE_UNINIT, PAGE_ACTIVE = 0xFFFFFFFF, 0xFFFFFFFE
 PAGE_STATES = (PAGE_UNINIT, PAGE_ACTIVE, 0xFFFFFFFC, 0xFFFFFFF8)  # the last two: full, being freed
@@ -263,6 +266,78 @@ def build_optimized_nvs(base: bytes, args: argparse.Namespace) -> bytes:
     return bytes(nvs)
 
 
+def load_serial_supervisor():
+    if "serial_supervisor" not in sys.modules:
+        path = ROOT / "tools/mochi-soul-engine/serial_supervisor.py"
+        spec = importlib.util.spec_from_file_location("serial_supervisor", path)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules["serial_supervisor"] = module
+        spec.loader.exec_module(module)
+    return sys.modules["serial_supervisor"]
+
+
+def resolve_flash_port(port: str) -> str:
+    found = sorted(glob.glob(port)) or ([port] if os.path.exists(port) else [])
+    if not found:
+        fail(f"no board on {port}. Connect it, or name the port with --port. Nothing was flashed.")
+    if len(found) > 1:
+        fail(f"{len(found)} devices match {port} ({', '.join(found)}). Name one with --port. Nothing was flashed.")
+    return found[0]
+
+
+def confirm_flash(yes: bool) -> None:
+    if yes:
+        return
+    if not sys.stdin.isatty():
+        fail("--flash needs a confirmation: add --yes to run it from a script. Nothing was flashed.")
+    try:
+        answer = input("Type yes to write: ")
+    except EOFError:
+        answer = ""
+    if answer.strip().lower() != "yes":
+        fail("not confirmed. Nothing was flashed.")
+
+
+def flash_nvs(image: Path, base_nvs: Path, args: argparse.Namespace) -> None:
+    size = image.stat().st_size
+    if size != NVS_PARTITION_BYTES:
+        fail(
+            f"the image is {size:,d} bytes but the NVS partition is exactly {NVS_PARTITION_BYTES:,d}. A longer one would "
+            "run into otadata at 0xD000, a shorter one would leave old settings behind. Nothing was flashed."
+        )
+    port = resolve_flash_port(args.port)
+    dumped = time.strftime("%Y-%m-%d %H:%M", time.localtime(base_nvs.stat().st_mtime))
+    print(
+        f"This replaces every saved setting on {port}, Wi-Fi included, "
+        f"with {image.name} (built from the dump of {dumped})."
+    )
+    confirm_flash(args.yes)
+    with open(load_serial_supervisor().get_flash_lock_path(), "a") as lock:
+        for _ in range(10):
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                time.sleep(0.1)
+        else:
+            fail("another program is flashing a board. Nothing was flashed.")
+        time.sleep(1.0)  # a running studio polls this lock and closes the port within a second
+        cmd = [
+            "uvx", "--from", "esptool", "esptool",
+            "--port", port, "--baud", "921600",
+            "write-flash", hex(NVS_OFFSET), str(image),
+        ]
+        try:
+            subprocess.run(cmd, check=True)
+        except (OSError, subprocess.CalledProcessError) as exc:
+            print(
+                f"error: flashing failed ({exc}). The settings on the board may be incomplete: "
+                f"run it again, or write your dump {base_nvs.name} back to {hex(NVS_OFFSET)}.",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+
+
 def cmd_optimize(args: argparse.Namespace) -> None:
     base_nvs = Path(args.base_nvs)
     require_nvs_dump(base_nvs)
@@ -281,12 +356,7 @@ def cmd_optimize(args: argparse.Namespace) -> None:
         f"theme={args.theme})"
     )
     if args.flash:
-        cmd = [
-            "uvx", "--from", "esptool", "esptool",
-            "--port", args.port, "--baud", "921600",
-            "write-flash", "0x9000", str(out_path),
-        ]
-        subprocess.run(cmd, check=True)
+        flash_nvs(out_path, base_nvs, args)
 
 
 # ─── Terminal Health Dashboard & Live Telemetry ──────────────────────────────
@@ -656,7 +726,8 @@ def main() -> None:
     p_opt.add_argument("--password", default=None)
     p_opt.add_argument("--base-nvs", default=str(ORIG_NVS), help="your own dump of the NVS partition (read only; not shipped in this repo)")
     p_opt.add_argument("--out", default=str(DEFAULT_NVS))
-    p_opt.add_argument("--flash", action="store_true")
+    p_opt.add_argument("--flash", action="store_true", help="Write the image to the board after you confirm")
+    p_opt.add_argument("-y", "--yes", action="store_true", help="Confirm --flash without a prompt")
     p_opt.add_argument("--port", default=DEFAULT_PORT)
     p_opt.set_defaults(func=cmd_optimize)
 

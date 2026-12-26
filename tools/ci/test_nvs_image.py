@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-PolyForm-Shield-1.0.0
 # SPDX-FileCopyrightText: 2026 Jang Trinh
-"""NVS image editing by `robotctl.py optimize`.
+"""NVS image editing and the write gate of `robotctl.py optimize`.
 
 Every image here is synthetic and nothing touches a serial port: the one function that would start esptool is
 replaced by a recorder.
@@ -204,6 +204,61 @@ class EditTest(OptimizeCase):
         image = later_dump()
         code, printed = self.optimize(image, "--out", str(self.base))
         self.assertEqual((code, self.base.read_bytes() == image), (2, True), printed)
+
+
+class WriteGateTest(OptimizeCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.port = self.dir / "cu.fake1"
+        self.port.touch()
+
+    def flash(self, *extra: str, port: str = "", image: bytes = b"", **kw) -> tuple:
+        return self.optimize(image or later_dump(), "--flash", "--port", port or str(self.port), *extra, **kw)
+
+    def test_needs_an_explicit_yes(self) -> None:
+        for name, kw in (
+            ("script without --yes", {}),
+            ("person says no", {"tty": True, "answer": "n"}),
+            ("person presses return", {"tty": True, "answer": ""}),
+        ):
+            with self.subTest(name):
+                code, printed = self.flash(**kw)
+                self.assertEqual((code, self.calls), (2, []), printed)
+
+    def test_writes_once_after_confirmation(self) -> None:
+        for name, extra, kw in (("--yes", ["--yes"], {}), ("typed yes", [], {"tty": True, "answer": "yes"})):
+            with self.subTest(name):
+                self.calls.clear()
+                code, printed = self.flash(*extra, **kw)
+                self.assertEqual((code, len(self.calls)), (0, 1), printed)
+                cmd = self.calls[0]
+                self.assertEqual(cmd[cmd.index("--port") + 1], str(self.port))
+                self.assertEqual(cmd[-3:], ["write-flash", "0x9000", str(self.out)])
+
+    def test_port_must_match_exactly_one_device(self) -> None:
+        pattern = str(self.dir / "cu.fake*")
+        self.assertEqual(self.flash("--yes", port=pattern)[0], 0)
+        self.assertEqual(self.calls[0][self.calls[0].index("--port") + 1], str(self.port))
+        self.calls.clear()
+        (self.dir / "cu.fake2").touch()
+        for name, port in (("two boards", pattern), ("none", str(self.dir / "nope*")), ("gone", "/nonexistent/port")):
+            with self.subTest(name):
+                code, printed = self.flash("--yes", port=port)
+                self.assertEqual((code, self.calls), (2, []), printed)
+
+    def test_image_must_fill_the_partition_exactly(self) -> None:
+        whole = later_dump()
+        for name, image in (("reaches otadata", whole + BLANK_PAGE), ("leaves an old page behind", whole[: 3 * 4096])):
+            with self.subTest(name):
+                code, printed = self.flash("--yes", image=image)
+                self.assertEqual((code, self.calls), (2, []), printed)
+
+    def test_the_serial_supervisor_is_told_to_let_go(self) -> None:
+        held = []
+        supervisor = robotctl.load_serial_supervisor()
+        with mock.patch.object(robotctl.subprocess, "run", side_effect=lambda *a, **k: held.append(supervisor.is_flash_lock_held())):
+            self.flash("--yes")
+        self.assertEqual((held, supervisor.is_flash_lock_held()), ([True], False))
 
 
 if __name__ == "__main__":

@@ -210,7 +210,7 @@ Opens the USB-JTAG serial port with `dtr=False` and `rts=False` so the ESP32-S3 
 The avatar build and the flash step read your own device dumps. Dumps and built `.bin` files are gitignored and are not in the repository:
 
 - `python3 tools/cook-procedural-avatar.py` needs your dump of the assets partition at `profiles/example-esp32s3-n16r8/partitions/08-assets-0xAA0000.bin` (or pass `--base-bin`). Without it the script prints an error and exits with status 2. It builds `themes/procedural-mochi-fullvien-240x320.bin` locally; that file is not tracked. The finished GIFs are already committed in `themes/procedural-mochi/`.
-- `robotctl.py status`, `optimize` and `optimize --flash` read your own dump of the NVS partition at `profiles/example-esp32s3-n16r8/partitions/03-nvs-0x009000.bin` (`--nvs` for `status`, `--base-nvs` for `optimize`). Without it they print how to read the partition from your board and exit with status 2. `--flash` then writes only NVS at `0x9000`, through `uvx esptool`, so it needs [uv](https://docs.astral.sh/uv/).
+- `robotctl.py status`, `optimize` and `optimize --flash` read your own dump of the NVS partition at `profiles/example-esp32s3-n16r8/partitions/03-nvs-0x009000.bin` (`--nvs` for `status`, `--base-nvs` for `optimize`). Without it they print how to read the partition from your board and exit with status 2. `--flash` then writes only NVS at `0x9000`, through `uvx esptool`, so it needs [uv](https://docs.astral.sh/uv/). It asks you to type `yes` first (`--yes` from a script) and stops when no board or more than one matches `--port`.
 
 ![Terminal health dashboard: four layers, no reset](./docs/assets/brand/health-dashboard.png)
 
