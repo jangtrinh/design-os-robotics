@@ -8,7 +8,7 @@ Tài liệu này cung cấp cái nhìn toàn cảnh về kiến trúc phần c�
 flowchart TD
     subgraph Host["Máy chủ Điều khiển & Biên dịch (macOS / Linux)"]
         CTL["tools/robotctl.py\n(USB-JTAG ~HUPCL · LAN ARP · NVS CRC32)"]
-        COOK["tools/cook-procedural-avatar.py\n(21 Procedural GIFs · 244.71 KB · 0x5867)"]
+        COOK["tools/cook-procedural-avatar.py\n(21 Procedural GIFs · 217.67 KB)"]
         SOUL["tools/mochi-soul-engine/\n(4D Homeostasis · Proactive Bridge · 60fps Spring)"]
     end
 
@@ -25,7 +25,7 @@ flowchart TD
     end
 
     CTL -->|"Đọc/ghi NVS & Health 4 lớp"| SERIAL
-    COOK -->|"Đóng gói .bin (0x5867)"| SERIAL
+    COOK -->|"Đóng gói .bin"| SERIAL
     SOUL <-->|"Điều khiển chủ động & Thẻ HUD"| WS
 
     SERIAL -->|"Cấu hình GPIO & HUD"| FLASH_NVS
@@ -42,4 +42,4 @@ flowchart TD
 4. **[08-system-optimization-and-complete-mastery.md](./08-system-optimization-and-complete-mastery.md)**: Bản đồ toàn bộ 48 chân GPIO mở rộng (Motor, `HC-SR04`, Dò line PID, SD, OLED phụ), tinh chỉnh NVS chuyên sâu và hướng dẫn vận hành bằng [robotctl.py](../tools/robotctl.py).
 5. **[09-beyond-xiaozhi-capabilities-and-applications.md](./09-beyond-xiaozhi-capabilities-and-applications.md)**: Bản đồ năng lực phần cứng tối đa của `ESP32-S3 N16R8` (128-bit PIE SIMD, 8MB PSRAM, I2S Full-Duplex, BLE 5.0 HID), 3 kiến trúc tự chủ cục bộ và 10 ứng dụng mở rộng cho lập trình viên.
 6. **[10-generative-ai-tamagotchi-deep-dive.md](./10-generative-ai-tamagotchi-deep-dive.md)**: Thiết kế kiến trúc **Project Mochi-Soul (Generative AI Tamagotchi)** — phương trình cân bằng nội môi (Homeostasis), mô hình cảm xúc Russell Circumplex, trí nhớ tự thuật SQLite WAL, và 4 gói tin điều khiển chủ động (`notify`, `alert`, `preview_image`, `assets.set_download_url`).
-7. **[11-procedural-code-drawn-avatar-architecture.md](./11-procedural-code-drawn-avatar-architecture.md)**: Kiến trúc **Avatar Tự Vẽ Bằng Code (Procedural / Parametric Vector Face Engine)** — giảm **90.4% dung lượng GIF** (`244.71 KB` cho 21 biểu cảm) hoặc kết xuất trực tiếp **60 FPS** bằng phương trình vi phân lò xo bậc hai (`2.36 µs/frame`).
+7. **[11-procedural-code-drawn-avatar-architecture.md](./11-procedural-code-drawn-avatar-architecture.md)**: Kiến trúc **Avatar Tự Vẽ Bằng Code (Procedural / Parametric Vector Face Engine)** — giảm **91.3% dung lượng GIF** (`217.67 KB` cho 21 biểu cảm) hoặc kết xuất trực tiếp **60 FPS** bằng phương trình vi phân lò xo bậc hai (`2.52 µs/frame`).

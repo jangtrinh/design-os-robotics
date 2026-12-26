@@ -160,6 +160,12 @@ WORKSPACE_SYMBIOSIS_TABLE: dict[str, dict] = {
 }
 
 
+def known_name(field: str, value: str, names) -> str:
+    if value not in names:
+        raise self_awareness.BadRequest(f"Unknown {field} {engine.sanitize_detail(value, 40)!r}; use one of: {', '.join(names)}")
+    return value
+
+
 class MochiCompanionApp:
     """
     Thread-safe unified runtime coupling Spec 02 (4D Homeostasis + EVO-01 Genome + EVO-03 Dreams),
@@ -381,8 +387,11 @@ class MochiCompanionApp:
         detail: str = "",
     ) -> dict:
         t0 = time.perf_counter()
+        known_name("event_type", event_type, engine.EVENT_EFFECTS)
+        if emotion_override is not None:
+            known_name("emotion", emotion_override, engine.ALL_21_EMOTIONS)
         with self.lock:
-            if emotion_override and emotion_override in engine.ALL_21_EMOTIONS:
+            if emotion_override:
                 emo = self.soul.apply_emotion_override(
                     emotion_override, detail=detail or f"Switched face to {emotion_override}"
                 )
@@ -418,8 +427,8 @@ class MochiCompanionApp:
 
     def handle_workspace_event(self, ws_event: str, detail: str = "") -> dict:
         t0 = time.perf_counter()
+        spec = WORKSPACE_SYMBIOSIS_TABLE[known_name("workspace_event", ws_event, WORKSPACE_SYMBIOSIS_TABLE)]
         with self.lock:
-            spec = WORKSPACE_SYMBIOSIS_TABLE.get(ws_event, WORKSPACE_SYMBIOSIS_TABLE["git_commit"])
             clean_sub = engine.sanitize_detail(detail or spec["subtitle"])
             self.soul.apply_event(spec["care_event"], detail=clean_sub, source="workspace")
             self.soul.state.energy = engine.clamp(
@@ -516,7 +525,7 @@ class MochiCompanionApp:
 
             if audio_rms is not None:
                 self.audio_rms = max(0.0, float(audio_rms))
-                amp = min(32000, int(self.audio_rms * math.sqrt(2.0)))
+                amp = int(min(32000.0, self.audio_rms * math.sqrt(2.0)))
                 pcm = [int(amp * s) for s in _SYNTH_CARRIER_64]
                 self.lip_aperture = self.lipsync.process_pcm16_frame(pcm)
             else:
@@ -539,8 +548,11 @@ class MochiCompanionApp:
 
     def handle_mcp_dispatch(self, tool_name: str, arguments: dict | None = None) -> dict:
         t0 = time.perf_counter()
+        args = {name: value for name, value in (arguments or {}).items() if value is not None}
+        for name in ("r", "g", "b", "brightness", "volume"):
+            self_awareness.json_field(args, name, "a number")
+        self_awareness.json_field(args, "url", "text")
         with self.lock:
-            args = arguments or {}
             if tool_name == "self.screen.preview_image" and "url" not in args:
                 args["url"] = f"{self.base_http_url}/api/hud.png"
             raw = self.build_mcp_call(tool_name, args)
@@ -687,7 +699,8 @@ class MochiCompanionApp:
                     updated_wall_ts=now_i,
                 )
             elif action == "set" and isinstance(body.get("genome"), dict):
-                gm = body["genome"]
+                gm = {k: v for k in ("curiosity", "affection", "playfulness", "resilience", "chronotype_shift")
+                      if (v := self_awareness.json_field(body["genome"], k, "a number")) is not None}
                 new_g = engine.PersonalityGenome(
                     curiosity=engine.clamp(float(gm.get("curiosity", old_g.curiosity)), 0.02, 0.98),
                     affection=engine.clamp(float(gm.get("affection", old_g.affection)), 0.02, 0.98),
@@ -887,7 +900,7 @@ class MochiCompanionRequestHandler(http.server.BaseHTTPRequestHandler):
         if length > MAX_BODY_BYTES:
             raise ValueError(f"Payload exceeds maximum allowed size ({MAX_BODY_BYTES} bytes)")
         raw = self.rfile.read(length)
-        parsed = json.loads(raw.decode("utf-8"))
+        parsed = self_awareness.parse_client_json(raw)
         if not isinstance(parsed, dict):
             raise ValueError("JSON body must be an object")
         return parsed
@@ -945,8 +958,12 @@ class MochiCompanionRequestHandler(http.server.BaseHTTPRequestHandler):
                     continue
                 if opcode == 0x1:  # Text JSON
                     try:
-                        msg = json.loads(payload.decode("utf-8"))
+                        msg = self_awareness.parse_client_json(payload)
                     except Exception:
+                        continue
+                    if not isinstance(msg, dict) or not all(
+                        isinstance(msg.get(name), (str, type(None))) for name in ("text", "question")
+                    ):
                         continue
                     mtype = msg.get("type", "")
                     if mtype == "hello":
@@ -1098,31 +1115,37 @@ class MochiCompanionRequestHandler(http.server.BaseHTTPRequestHandler):
         except Exception:
             self._send_json({"error": "Invalid JSON request body"}, status=400)
             return
+        try:
+            self._route_post(path, body)
+        except self_awareness.BadRequest as exc:
+            self._send_json({"error": str(exc)}, status=400)
 
+    def _route_post(self, path: str, body: dict) -> None:
+        field = self_awareness.json_field
         if path == "/api/interact":
-            ev = body.get("event_type", "chat_hello")
-            emo = body.get("emotion")
-            det = body.get("detail", "")
+            ev = field(body, "event_type", "text", "chat_hello")
+            emo = field(body, "emotion", "text")
+            det = field(body, "detail", "text", "")
             self._send_json(
                 self.server.app.handle_interaction(ev, emotion_override=emo, detail=det)
             )
         elif path == "/api/workspace-event":
-            ws_ev = body.get("workspace_event", "git_commit")
-            det = body.get("detail", "")
+            ws_ev = field(body, "workspace_event", "text", "git_commit")
+            det = field(body, "detail", "text", "")
             self._send_json(self.server.app.handle_workspace_event(ws_ev, detail=det))
         elif path == "/api/reflex":
-            dist = body.get("distance_cm")
-            rms = body.get("audio_rms")
+            dist = field(body, "distance_cm", "a number")
+            rms = field(body, "audio_rms", "a number")
             self._send_json(
                 self.server.app.handle_reflex_step(distance_cm=dist, audio_rms=rms)
             )
         elif path == "/api/mcp":
             self._send_json(self_awareness.handle_mcp_jsonrpc(self.server.app, body))
         elif path == "/api/self/ask":
-            q = str(body.get("question", ""))
+            q = field(body, "question", "text", "")
             self._send_json(self_awareness.answer_self_question(self.server.app, q))
         elif path == "/api/self/mcp-pipe":
-            ep_url = str(body.get("endpoint_url", ""))
+            ep_url = field(body, "endpoint_url", "text", "")
             if not ep_url:
                 self.server.app.mcp_pipe.stop()
                 self._send_json({"ok": True, "stopped": True, "pipe": self.server.app.mcp_pipe.snapshot()})
@@ -1133,16 +1156,16 @@ class MochiCompanionRequestHandler(http.server.BaseHTTPRequestHandler):
             status_code, payload = self.server.app.handle_genome_mutation(body)
             self._send_json(payload, status=status_code)
         elif path == "/api/dream":
-            dry_run = bool(body.get("dry_run", False))
+            dry_run = field(body, "dry_run", "true or false", False)
             self._send_json(self.server.app.trigger_dream(dry_run=dry_run))
         elif path == "/api/watchdog/rescue":
             status_code, payload = self.server.app.supervisor.request_manual_rescue(
-                confirm=bool(body.get("confirm", False)),
-                force=bool(body.get("force", False)),
+                confirm=field(body, "confirm", "true or false", False),
+                force=field(body, "force", "true or false", False),
             )
             self._send_json(payload, status=status_code)
         elif path == "/api/serial/yield":
-            secs = float(body.get("seconds", 120.0))
+            secs = field(body, "seconds", "a number", 120.0)
             self._send_json(self.server.app.supervisor.request_yield(seconds=secs))
         elif path == "/ota":
             host = self.headers.get("Host", f"{LOCAL_HOST}:{DEFAULT_PORT}")
@@ -1369,7 +1392,7 @@ def main() -> None:
     )
     parser.add_argument(
         "--event",
-        type=str,
+        choices=list(WORKSPACE_SYMBIOSIS_TABLE),
         default=None,
         help="Trigger a one-shot Workspace Symbiosis event",
     )

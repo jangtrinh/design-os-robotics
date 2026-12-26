@@ -606,7 +606,7 @@ def main() -> int:
         type=int,
         choices=[1, 2, 3, 4],
         default=None,
-        help="optional evolutionary stage (1=Mochi Spore, 2=Mochi Sprout, 3=Mochi Companion, 4=Cyber-Mochi Spirit)",
+        help="optional evolutionary stage (1=Mochi Spore, 2=Curious Mochi, 3=Companion Mochi, 4=Cyber-Savant Mochi)",
     )
     ap.add_argument(
         "--genome-json",

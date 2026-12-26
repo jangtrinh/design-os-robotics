@@ -617,7 +617,7 @@
           </header>
           <p class="act-pill-bar" style="margin-top: var(--s-4);">
             <span class="ds-chip" data-variant="mono" id="mcp-pipe-chip">Path A MCP Server: /api/mcp (Ready)</span>
-            <span class="ds-chip" data-variant="mono" id="ws-gateway-chip">Path B WS Gateway: ws://localhost:4390/ws</span>
+            <span class="ds-chip" data-variant="mono" id="ws-gateway-chip">Path B WS Gateway: ws://localhost:4185/ws</span>
             <button class="ds-btn-pill" type="button" id="btn-copy-prompt" onclick="copyXiaozhiPrompt()">
               <span>Copy System Prompt (xiaozhi.me)</span>
             </button>
@@ -1406,7 +1406,7 @@
         }
       }
 
-      /* Stage 4 Cyber-Mochi Spirit HUD Brackets & Rotating Ring */
+      /* Stage 4 Cyber-Savant Mochi HUD Brackets & Rotating Ring */
       if (ph.cyber_ring) {
         const rot = reduceMotion ? 0.0 : tSec * Number(ph.cyber_omega || 0.8);
         ctx.save();

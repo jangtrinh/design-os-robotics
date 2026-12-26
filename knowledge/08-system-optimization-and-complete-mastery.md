@@ -8,7 +8,7 @@
 
 | # | Invariant | Root Cause / Hardware Proof | Enforced By |
 |---|---|---|---|
-| **1** | **Check `otadata` (`0xd000`) BEFORE analyzing or patching firmware** | `RoBot.5320` has dual OTA slots: `ota_0` (`0x20000`, `v2.0.5`) and `ota_1` (`0x560000`, Xiaozhi `v2.5.3`). `seq=1` in `otadata` boots `ota_1`. Guessing based on `ota_0` wastes flash cycles. | `tools/robotctl.py` + `tools/xtensa-disasm.py` |
+| **1** | **Check `otadata` (`0xd000`) BEFORE analyzing or patching firmware** | `RoBot.5320` has dual OTA slots: `ota_0` (`0x20000`, `v2.4.2`) and `ota_1` (`0x560000`, Xiaozhi `v2.5.3`). `seq=1` in `otadata` boots `ota_1`. Guessing based on `ota_0` wastes flash cycles. | `tools/robotctl.py` + `tools/xtensa-disasm.py` |
 | **2** | **Disable Ghost `0%` Battery via `p_bat = -1`, `p_chg = -1` in `board_cfg`** | Physical `RoBot.5320` uses a standalone TP4056 charger with NO battery voltage divider wired to `GPIO 1` (`ADC1_CH0`). In `ota_1` (`0x42023ce8`), `p_bat = 1` reads `0 mV` (`0%`) and renders a permanent `0%` icon. Only `p_bat < 0` (`-1`) skips `adc_oneshot`. | `tools/cook-assets-and-nvs.py` + `robotctl.py health` |
 | **3** | **Never toggle `DTR` and `RTS` separately when opening `/dev/cu.usbmodem*` on macOS** | The ESP32-S3 dual-transistor auto-reset circuit pulls `EN = LOW` (reboot) whenever `(DTR=0, RTS=1)`. In `pyserial`, setting `s.dtr = False; s.rts = False` issues two separate `TIOCMBIC` ioctls, briefly creating `(DTR=0, RTS=1)` and resetting the chip. Opening with `os.open()` + raw `115200 8N1` + `~HUPCL` keeps `DTR == RTS` (`EN = HIGH`). | `tools/robotctl.py#probe_usb_and_serial` |
 | **4** | **Always configure `B115200` (`8N1`, `~HUPCL`) on macOS USB-Serial open** | macOS `AppleUSBCDCACMData` defaults to `9600` baud on open, turning `115200`-baud ESP-IDF logs into `Vwkkog` / `wgkG` garbage. | `tools/robotctl.py#probe_usb_and_serial` |
@@ -38,8 +38,8 @@ Use [`tools/xtensa-disasm.py`](../tools/xtensa-disasm.py) on [`profiles/example-
 # 1. Non-intrusive health check (USB-Serial + LAN + Cloud + NVS + Assets)
 python3 tools/robotctl.py health
 
-# 2. Live telemetry dashboard (2s refresh)
-python3 tools/robotctl.py watch
+# 2. Live telemetry dashboard (refreshes until Ctrl-C)
+python3 tools/robotctl.py health --watch
 
 # 3. Rebuild & verify Procedural Mochi-21 assets + NVS image
 python3 tools/cook-assets-and-nvs.py

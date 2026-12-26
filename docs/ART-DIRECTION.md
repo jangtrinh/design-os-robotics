@@ -249,12 +249,12 @@ Every number on screen traces to a measurement file committed in this repository
 
 | Figure | Source |
 |:---|:---|
-| 244.71 KB, Procedural Mochi-21 pack | `plans/reports/benchmark-avatar-perf.json` |
+| 217.67 KB, Procedural Mochi-21 pack | `plans/reports/benchmark-avatar-perf.json` |
 | 2,560.27 KB, default GIF pack | `plans/reports/benchmark-avatar-perf.json` |
-| 90.4% smaller than the default GIF pack (shown as −90.4%) | Derived from the two rows above |
+| 91.3% smaller than the default GIF pack (shown as −91.3%) | Derived from the two rows above |
 | About 0.76 microseconds per tick, measured idle (median of all 12 runs) | `plans/reports/benchmark-mochi-soul-engine-idle-runs.json` (12 runs), summary in `benchmark-mochi-soul-engine.json` |
-| 2.36 microseconds per 60 Hz frame (single run) | `plans/reports/benchmark-reflex-60fps.json` |
-| 1.22 ms HUD card, 0.51 ms loopback round trip (single run) | `plans/reports/benchmark-proactive-bridge.json` |
+| 2.52 microseconds per 60 Hz frame (single run) | `plans/reports/benchmark-reflex-60fps.json` |
+| 2.11 ms HUD card, 0.30 ms loopback round trip (single run) | `plans/reports/benchmark-proactive-bridge.json` |
 
 - Repeated-run figures (ticks and SQLite writes) use the median of all 12 runs. Outlier runs stay in and are disclosed in the file. The outlier rule was set after the data had been seen.
 - Single-run figures are labelled "single run" wherever they appear, and are never called medians.

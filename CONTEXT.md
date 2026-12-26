@@ -8,10 +8,10 @@ _Avoid_: generic board, ESP32 toy, speaker box.
 
 **`Active Firmware Slot (ota_1)`**:
 The production firmware image at flash offset `0x560000` (`xingzhi-cube-1.54tft-wifi v2.5.3`) booted via `otadata` (`0x00d000`) with full 6-servo quadruped support, `HC-SR04` driver, and `esp_mmap_assets` (`240x320`).
-_Avoid_: `ota_0` (`0x020000`, legacy `v2.2.2` 4-servo build — never boot).
+_Avoid_: `ota_0` (`0x020000`, legacy `v2.4.2` 4-servo build — never boot).
 
 **`Assets Partition (mmap_assets)`**:
-The `5.25 MB` flash partition at `0xAA0000` (`08-assets-0xAA0000.bin`) formatted with a 12-byte header (`num_files, checksum, total_data_len`), 44-byte file table entries (`32s` name + `<IIHH` `size, offset, width, height`), and `ZZ`-prefixed payloads containing `srmodels.bin`, `font_puhui_deepseek_20_4.bin`, `index.json`, and 21 `emoji_*.gif` files.
+The `5,504 KiB` (`5.375 MiB`) flash partition at `0xAA0000` (`08-assets-0xAA0000.bin`) formatted with a 12-byte header (`num_files, checksum, total_data_len`), 44-byte file table entries (`32s` name + `<IIHH` `size, offset, width, height`), and `ZZ`-prefixed payloads containing `srmodels.bin`, `font_puhui_deepseek_20_4.bin`, `index.json`, and 21 `emoji_*.gif` files.
 _Avoid_: SPIFFS theme, SD card assets.
 
 **`Procedural Mochi-21`**:
