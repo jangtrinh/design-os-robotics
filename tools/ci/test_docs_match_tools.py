@@ -102,6 +102,17 @@ class DocsMatchTools(unittest.TestCase):
                     source = {"GET": get, "POST": post}.get(method, APP)
                     self.assertTrue(f'"{route}"' in source, "app.py has no such route")
 
+    def test_studio_port_is_the_default_one(self):
+        port = re.search(r'"MOCHI_STUDIO_PORT", "(\d+)"', APP).group(1)
+        named = r"(?:127\.0\.0\.1|localhost):(\d{4})|\bport `?(\d{4})|app\.py --port (\d{4})"
+        checked = 0
+        for doc in (*DOCS, "tools/mochi-soul-engine/studio.html"):
+            for found in re.findall(named, read(doc)):
+                checked += 1
+                with self.subTest(doc=doc):
+                    self.assertEqual("".join(found), port)
+        self.assertGreater(checked, 5, "found almost no ports: the pattern no longer fits the docs")
+
     def test_repository_links_use_the_real_owner(self):
         for doc in DOCS:
             for owner in set(re.findall(r"github\.com/([\w-]+)/design-os-robotics", read(doc))) | set(
