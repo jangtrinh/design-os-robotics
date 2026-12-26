@@ -51,6 +51,28 @@ SOURCE_WEIGHTS = {
     "override": 0.0,
 }
 
+# What each interaction does: energy, hunger, bond, valence and arousal targets, emotion, minutes it lasts
+EVENT_EFFECTS: dict[str, tuple] = {
+    "feed_knowledge": (0.0, -38.0, +4.0, +0.55, +0.25, "delicious", 5),
+    "praise":         (+2.0,  0.0, +6.0, +0.65, +0.30, "loving",    5),
+    "kiss":           (+1.0,  0.0, +7.0, +0.70, +0.20, "kissy",     4),
+    "joke":           (-1.0,  0.0, +5.0, +0.80, +0.65, "laughing",  4),
+    "funny_trick":    (-1.0,  0.0, +4.0, +0.65, +0.55, "funny",     4),
+    "silly_play":     (-2.0, +2.0, +5.0, +0.60, +0.60, "silly",     4),
+    "wink_greet":     (0.0,   0.0, +3.0, +0.45, +0.20, "winking",   3),
+    "shy_compliment": (0.0,   0.0, +5.0, +0.35, +0.40, "embarrassed", 4),
+    "music_vibe":     (+3.0, -5.0, +4.0, +0.60, +0.35, "cool",      6),
+    "solve_problem":  (-2.0, -15.0,+5.0, +0.70, +0.25, "confident", 5),
+    "ask_riddle":     (-1.0, +5.0, +2.0, +0.10, +0.35, "thinking",  4),
+    "paradox":        (-1.0, +8.0, +1.0, -0.10, +0.45, "confused",  4),
+    "sudden_approche":(0.0,   0.0, +2.0, +0.20, +0.75, "surprised", 3),
+    "loud_thunder":   (-3.0,  0.0,  0.0, -0.50, +0.95, "shocked",   4),
+    "tease_annoy":    (-2.0, +4.0, -3.0, -0.65, +0.75, "angry",     4),
+    "scold":          (-2.0,  0.0, -6.0, -0.80, +0.60, "crying",    5),
+    "gentle_pet":     (+5.0, -2.0, +5.0, +0.50, -0.45, "relaxed",   6),
+    "chat_hello":     (0.0,  -5.0, +3.0, +0.45, +0.15, "happy",     4),
+}
+
 TRAIT_POS_WEIGHTS: dict[str, dict[str, float]] = {
     "curiosity": {
         "feed_knowledge": 1.0,
@@ -696,30 +718,8 @@ class MochiSoulEngine:
         s.minutes_since_interaction = 0
         s.xp += self._xp_gain_with_novelty(event_type, s.sim_minute, base_xp=15)
 
-        # Map 21 distinct interaction stimuli & biological responses
-        event_table = {
-            "feed_knowledge": (0.0, -38.0, +4.0, +0.55, +0.25, "delicious", 5),
-            "praise":         (+2.0,  0.0, +6.0, +0.65, +0.30, "loving",    5),
-            "kiss":           (+1.0,  0.0, +7.0, +0.70, +0.20, "kissy",     4),
-            "joke":           (-1.0,  0.0, +5.0, +0.80, +0.65, "laughing",  4),
-            "funny_trick":    (-1.0,  0.0, +4.0, +0.65, +0.55, "funny",     4),
-            "silly_play":     (-2.0, +2.0, +5.0, +0.60, +0.60, "silly",     4),
-            "wink_greet":     (0.0,   0.0, +3.0, +0.45, +0.20, "winking",   3),
-            "shy_compliment": (0.0,   0.0, +5.0, +0.35, +0.40, "embarrassed", 4),
-            "music_vibe":     (+3.0, -5.0, +4.0, +0.60, +0.35, "cool",      6),
-            "solve_problem":  (-2.0, -15.0,+5.0, +0.70, +0.25, "confident", 5),
-            "ask_riddle":     (-1.0, +5.0, +2.0, +0.10, +0.35, "thinking",  4),
-            "paradox":        (-1.0, +8.0, +1.0, -0.10, +0.45, "confused",  4),
-            "sudden_approche":(0.0,   0.0, +2.0, +0.20, +0.75, "surprised", 3),
-            "loud_thunder":   (-3.0,  0.0,  0.0, -0.50, +0.95, "shocked",   4),
-            "tease_annoy":    (-2.0, +4.0, -3.0, -0.65, +0.75, "angry",     4),
-            "scold":          (-2.0,  0.0, -6.0, -0.80, +0.60, "crying",    5),
-            "gentle_pet":     (+5.0, -2.0, +5.0, +0.50, -0.45, "relaxed",   6),
-            "chat_hello":     (0.0,  -5.0, +3.0, +0.45, +0.15, "happy",     4),
-        }
-
-        if event_type in event_table:
-            de, dh, db, v_t, a_t, emo, ttl = event_table[event_type]
+        if event_type in EVENT_EFFECTS:
+            de, dh, db, v_t, a_t, emo, ttl = EVENT_EFFECTS[event_type]
             # EVO-01 coupling (all identity at d=0)
             if event_type in ("feed_knowledge", "solve_problem", "ask_riddle", "paradox") and dh < 0:
                 dh = dh * (1.0 + 0.6 * ph.d_cur)

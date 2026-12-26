@@ -7,7 +7,10 @@ The hardware probes are replaced, the state database is in memory and the server
 takes a free port, so no serial port, network host or user file is touched.
 """
 import base64
+import contextlib
+import dataclasses
 import http.client
+import io
 import json
 import os
 import socket
@@ -34,7 +37,7 @@ class StudioRequests(unittest.TestCase):
             patch = mock.patch.object(target, name, value)
             patch.start()
             cls.addClassCleanup(patch.stop)
-        app = studio.MochiCompanionApp(in_memory_db=True, start_background_threads=False)
+        cls.app = app = studio.MochiCompanionApp(in_memory_db=True, start_background_threads=False)
         cls.server = studio.MochiCompanionHTTPServer(("127.0.0.1", 0), app)
         cls.port = cls.server.server_address[1]
         threading.Thread(target=cls.server.serve_forever, daemon=True).start()
@@ -48,6 +51,29 @@ class StudioRequests(unittest.TestCase):
             return conn.getresponse().status
         finally:
             conn.close()
+
+    def post(self, path: str, body) -> tuple[int, dict]:
+        """Send a JSON body (text goes out as it is) and return the status and the decoded answer."""
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        try:
+            conn.request("POST", path, body if isinstance(body, str) else json.dumps(body), JSON)
+            answer = conn.getresponse()
+            return answer.status, json.loads(answer.read(), parse_constant=self.fail)
+        finally:
+            conn.close()
+
+    def robot(self) -> tuple:
+        """Everything a request may change: mood and XP, memories, packets sent, actuators, sensors."""
+        a = self.app
+        return (dataclasses.asdict(a.soul.state), a.get_recent_memories(1000), len(a.packet_log), a.req_counter,
+                dict(a.actuators), a.distance_cm, a.prev_distance_cm, a.audio_rms, a.get_genome_dict()["genome"])
+
+    def assert_refused(self, path: str, body, needle: str = "") -> None:
+        before = self.robot()
+        status, answer = self.post(path, body)
+        self.assertEqual(status, 400)
+        self.assertIn(needle, answer["error"])
+        self.assertEqual(self.robot(), before, "a refused request changed the robot")
 
     def upgrade(self, path: str, origin: str | None, host: str | None = None) -> int:
         """Ask for a WebSocket the way a client does and return the status code."""
@@ -92,6 +118,36 @@ class StudioRequests(unittest.TestCase):
                                   ({**JSON, "Origin": "https://other.example"}, 403)):
             with self.subTest(headers=headers):
                 self.assertEqual(self.status("POST", "/api/interact", headers, body), expected)
+
+    def test_unknown_events_are_refused(self):
+        for path, body, needle in (
+            ("/api/workspace-event", {"workspace_event": "build_fail"}, "test_fail"),
+            ("/api/interact", {"event_type": "git_comit"}, "chat_hello"),
+            ("/api/interact", {"event_type": "chat_hello", "emotion": "hapy"}, "happy"),
+        ):
+            with self.subTest(body=body):
+                self.assert_refused(path, body, needle)
+
+    def test_known_events_are_accepted(self):
+        for name in studio.WORKSPACE_SYMBIOSIS_TABLE:
+            with self.subTest(event=name):
+                status, answer = self.post("/api/workspace-event", {"workspace_event": name})
+                self.assertEqual((status, answer["ok"], answer["workspace_event"]), (200, True, name))
+        for name in ("chat_hello", "feed_knowledge", "gentle_pet"):
+            with self.subTest(event=name):
+                status, answer = self.post("/api/interact", {"event_type": name})
+                self.assertEqual((status, answer["ok"]), (200, True))
+        status, answer = self.post("/api/interact", {"emotion": "sleepy"})
+        self.assertEqual((status, answer["emotion"]), (200, "sleepy"))
+
+    def test_unknown_event_on_the_command_line(self):
+        err = io.StringIO()
+        with mock.patch.object(sys, "argv", ["app.py", "--event", "build_fail"]), \
+             mock.patch.object(studio, "MochiCompanionApp", side_effect=AssertionError("the studio was started")), \
+             contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as stop:
+            studio.main()
+        self.assertEqual(stop.exception.code, 2)
+        self.assertIn("git_commit", err.getvalue())
 
 
 if __name__ == "__main__":

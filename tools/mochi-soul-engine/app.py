@@ -160,6 +160,16 @@ WORKSPACE_SYMBIOSIS_TABLE: dict[str, dict] = {
 }
 
 
+class BadRequest(ValueError):
+    """The studio cannot use a value the client sent. Raised before anything changes; answered with status 400."""
+
+
+def known_name(field: str, value: str, names) -> str:
+    if value not in names:
+        raise BadRequest(f"Unknown {field} {engine.sanitize_detail(value, 40)!r}; use one of: {', '.join(names)}")
+    return value
+
+
 class MochiCompanionApp:
     """
     Thread-safe unified runtime coupling Spec 02 (4D Homeostasis + EVO-01 Genome + EVO-03 Dreams),
@@ -381,8 +391,11 @@ class MochiCompanionApp:
         detail: str = "",
     ) -> dict:
         t0 = time.perf_counter()
+        known_name("event_type", event_type, engine.EVENT_EFFECTS)
+        if emotion_override:
+            known_name("emotion", emotion_override, engine.ALL_21_EMOTIONS)
         with self.lock:
-            if emotion_override and emotion_override in engine.ALL_21_EMOTIONS:
+            if emotion_override:
                 emo = self.soul.apply_emotion_override(
                     emotion_override, detail=detail or f"Switched face to {emotion_override}"
                 )
@@ -418,8 +431,8 @@ class MochiCompanionApp:
 
     def handle_workspace_event(self, ws_event: str, detail: str = "") -> dict:
         t0 = time.perf_counter()
+        spec = WORKSPACE_SYMBIOSIS_TABLE[known_name("workspace_event", ws_event, WORKSPACE_SYMBIOSIS_TABLE)]
         with self.lock:
-            spec = WORKSPACE_SYMBIOSIS_TABLE.get(ws_event, WORKSPACE_SYMBIOSIS_TABLE["git_commit"])
             clean_sub = engine.sanitize_detail(detail or spec["subtitle"])
             self.soul.apply_event(spec["care_event"], detail=clean_sub, source="workspace")
             self.soul.state.energy = engine.clamp(
@@ -1098,7 +1111,12 @@ class MochiCompanionRequestHandler(http.server.BaseHTTPRequestHandler):
         except Exception:
             self._send_json({"error": "Invalid JSON request body"}, status=400)
             return
+        try:
+            self._route_post(path, body)
+        except BadRequest as exc:
+            self._send_json({"error": str(exc)}, status=400)
 
+    def _route_post(self, path: str, body: dict) -> None:
         if path == "/api/interact":
             ev = body.get("event_type", "chat_hello")
             emo = body.get("emotion")
@@ -1369,7 +1387,7 @@ def main() -> None:
     )
     parser.add_argument(
         "--event",
-        type=str,
+        choices=list(WORKSPACE_SYMBIOSIS_TABLE),
         default=None,
         help="Trigger a one-shot Workspace Symbiosis event",
     )
