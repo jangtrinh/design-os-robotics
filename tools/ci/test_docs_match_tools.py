@@ -113,6 +113,10 @@ class DocsMatchTools(unittest.TestCase):
                     source = {"GET": get, "POST": post}.get(method, APP)
                     self.assertTrue(f'"{route}"' in source, "app.py has no such route")
 
+    def test_llms_txt_is_the_same_in_both_places(self):
+        self.assertTrue((ROOT / "llms.txt").is_file(), "llms.txt is missing at the root of the repository")
+        self.assertEqual(read("llms.txt"), read("docs/llms.txt"), "copy docs/llms.txt over llms.txt")
+
     def test_studio_port_is_the_default_one(self):
         port = re.search(r'"MOCHI_STUDIO_PORT", "(\d+)"', APP).group(1)
         named = r"(?:127\.0\.0\.1|localhost):(\d{4})|\bport `?(\d{4})|app\.py --port (\d{4})"
